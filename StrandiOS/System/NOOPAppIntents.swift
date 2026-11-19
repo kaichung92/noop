@@ -70,14 +70,22 @@ struct MarkMomentIntent: AppIntent {
     }
 }
 
-/// Send a confirming haptic buzz to the strap. Opens the app so the live BLE link can deliver it.
+/// Send a haptic buzz to the strap WITHOUT opening NOOP, so a Shortcuts automation (e.g. iOS 27's
+/// "When I receive a notification from WhatsApp") can tap the wrist while the phone stays locked in a
+/// pocket. Same model as `SyncStrapIntent`: iOS runs the intent inside NOOP's own process (launching or
+/// resuming it in the background), where the strap link lives under the bluetooth-central background
+/// mode. The buzz itself is still the #921 acked one-shot (`buzzStrapOnce`).
+///
+/// Deliberately returns no dialog: a notification-triggered automation should stay silent. What
+/// happened (sent / coalesced / waiting for the link / dropped) is written to the strap log instead.
 struct BuzzStrapIntent: AppIntent {
     static var title: LocalizedStringResource = "Buzz Strap"
     static var description = IntentDescription("Send a haptic buzz to your WHOOP strap.")
-    static var openAppWhenRun = true
+    static var openAppWhenRun = false
 
+    @MainActor
     func perform() async throws -> some IntentResult {
-        PendingIntents.append(.buzz)
+        _ = await AppModel.buzzStrapFromShortcut()
         return .result()
     }
 }
