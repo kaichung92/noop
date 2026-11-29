@@ -4,7 +4,7 @@ import StrandDesign
 
 /// Which Toolbox screen a More-tab row opens.
 enum TBToolboxScreen: Hashable {
-    case gym, food, body
+    case gym, food, body, energy
 }
 
 /// Opens one Toolbox screen with the shared stores in its environment.
@@ -19,6 +19,12 @@ struct TBToolboxScreenHost: View {
             TBFoodView().environment(TBCalorieStore.shared)
         case .body:
             TBBodyView().environment(TBBodyStore.shared)
+        case .energy:
+            if let app = AppModel.shared {
+                TBEnergyView(repo: app.repo, profile: app.profile)
+            } else {
+                ProgressView()
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 import StrandDesign
 
-/// Three tiles on the Today tab — Food, Gym, Body — each showing today's figure and opening its screen.
+/// Today tab: a calories in / out strip, then three tiles (Food, Gym, Body), each opening its screen.
 struct TBTodayShortcuts: View {
     /// The Today cards' surface opacity, so the tiles match the cards around them.
     var surfaceOpacity: Double = 1
@@ -11,10 +11,15 @@ struct TBTodayShortcuts: View {
     @State private var bodyStore = TBBodyStore.shared
 
     var body: some View {
-        HStack(spacing: 8) {
-            tile(.food, icon: "fork.knife", title: "Food", value: foodValue, sub: foodSub)
-            tile(.gym, icon: "dumbbell.fill", title: "Gym", value: gymValue, sub: gymSub)
-            tile(.body, icon: "scalemass.fill", title: "Body", value: bodyValue, sub: bodySub)
+        VStack(spacing: 8) {
+            if let app = AppModel.shared {
+                TBEnergyTile(repo: app.repo, profile: app.profile, surfaceOpacity: surfaceOpacity)
+            }
+            HStack(spacing: 8) {
+                tile(.food, icon: "fork.knife", title: "Food", value: foodValue, sub: foodSub)
+                tile(.gym, icon: "dumbbell.fill", title: "Gym", value: gymValue, sub: gymSub)
+                tile(.body, icon: "scalemass.fill", title: "Body", value: bodyValue, sub: bodySub)
+            }
         }
     }
 
