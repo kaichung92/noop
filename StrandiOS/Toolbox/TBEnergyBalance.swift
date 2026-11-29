@@ -123,121 +123,98 @@ struct TBEnergyData {
     /// The last `count` days, oldest first, ending today.
     func days(_ count: Int, now: Date = Date()) -> [TBEnergyDay] {
         let cal = Calendar.current
-        let strap = Dictionary(repo.days.map { ($0.day, $0.activeKcalEst) }, uniquingKeysWith: { a, b in a ?? b })
-        let bmr = self.bmr, elapsed = TBEnergyMath.elapsedFraction(now)
+        let strap = strapByDay
         return (0..<count).reversed().compactMap { back in
-            guard let date = cal.date(byAdding: .day, value: -back, to: now) else { return nil }
-            let key = TBCalorieStore.dayFormat.string(from: date)
-            let logged = food.logs[key] ?? []
-            let inKcal = logged.isEmpty ? nil : logged.reduce(0) { $0 + $1.kcal }
-            return TBEnergyMath.day(key, inKcal: inKcal, strapKcal: strap[key] ?? nil, bmr: bmr,
-                                    isToday: back == 0, elapsed: elapsed)
+            cal.date(byAdding: .day, value: -back, to: now).map { energy(on: $0, now: now, strap: strap) }
         }
     }
 
-    func today(now: Date = Date()) -> TBEnergyDay { days(1, now: now)[0] }
+    /// One day's in / out. Future days are treated as today.
+    func energy(on date: Date, now: Date = Date()) -> TBEnergyDay {
+        energy(on: date, now: now, strap: strapByDay)
+    }
+
+    func today(now: Date = Date()) -> TBEnergyDay { energy(on: now, now: now) }
+
+    private var strapByDay: [String: Double?] {
+        Dictionary(repo.days.map { ($0.day, $0.activeKcalEst) }, uniquingKeysWith: { a, b in a ?? b })
+    }
+
+    private func energy(on date: Date, now: Date, strap: [String: Double?]) -> TBEnergyDay {
+        let key = TBCalorieStore.dayFormat.string(from: date)
+        let logged = food.logs[key] ?? []
+        let inKcal = logged.isEmpty ? nil : logged.reduce(0) { $0 + $1.kcal }
+        return TBEnergyMath.day(key, inKcal: inKcal, strapKcal: strap[key] ?? nil, bmr: bmr,
+                                isToday: Calendar.current.isDate(date, inSameDayAs: now) || date > now,
+                                elapsed: TBEnergyMath.elapsedFraction(now))
+    }
 }
 
-private func tbSigned(_ v: Double) -> String {
+func tbSigned(_ v: Double) -> String {
     let r = v.rounded()
     return r == 0 ? "0" : (r > 0 ? "+" : "−") + tbFmt0(abs(r))
 }
 
-private func tbShortDay(_ key: String) -> String {
+func tbShortDay(_ key: String) -> String {
     guard let d = TBCalorieStore.dayFormat.date(from: key) else { return key }
     return d.formatted(.dateTime.weekday(.abbreviated).day())
 }
 
-// MARK: - Screen
+// MARK: - History (on the Food screen)
 
-/// Calories in (food logged in Toolbox) vs calories out (NOOP's heart-rate burn estimate).
-struct TBEnergyView: View {
-    @ObservedObject var repo: Repository
-    @ObservedObject var profile: ProfileStore
-    @State private var food = TBCalorieStore.shared
-    @State private var bodyStore = TBBodyStore.shared
-    @State private var deficit = TBEnergyTarget.deficit
+/// The last 7 / 14 / 30 days: in vs out or macros, averages, expected vs actual weight change, day rows.
+struct TBEnergyHistory: View {
+    let data: TBEnergyData
+    let deficit: Double
+    /// Tapping a day row opens that day above.
+    var onSelect: (Date) -> Void
+
     @State private var range = 14
+    @State private var showMacros = false
 
-    private var data: TBEnergyData { TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore) }
+    private struct MacroDay: Identifiable {
+        let day: String
+        let protein: Double, carbs: Double, fat: Double
+        var id: String { day }
+    }
 
     var body: some View {
         let days = data.days(range)
-        let today = days.last ?? data.today()
-        List {
-            Section { todayCard(today) }
-                .listRowBackground(Color.tbCard)
-
-            Section {
-                NavigationLink {
-                    TBToolboxScreenHost(screen: .food).background(Color.tbBg.ignoresSafeArea())
-                } label: {
-                    Label("Log food", systemImage: "plus.circle.fill").font(.headline).foregroundColor(.tbGold)
-                }
-                Picker("Target", selection: $deficit) {
-                    ForEach(TBEnergyTarget.options) { Text($0.label).tag($0.deficit) }
-                }
-                .onChange(of: deficit) { _, v in TBEnergyTarget.deficit = v }
+        let macros = macroDays(days)
+        Section {
+            Picker("Range", selection: $range) {
+                Text("7 days").tag(7); Text("14 days").tag(14); Text("30 days").tag(30)
             }
-            .listRowBackground(Color.tbCard)
+            .pickerStyle(.segmented)
+            Picker("Chart", selection: $showMacros) {
+                Text("Calories").tag(false); Text("Protein / carbs / fat").tag(true)
+            }
+            .pickerStyle(.segmented)
+            if showMacros { macroChart(macros) } else { energyChart(days) }
+            averages(days, macros)
+        } header: { Text("History") }
+        .listRowBackground(Color.tbCard)
 
-            Section {
-                Picker("Range", selection: $range) {
-                    Text("7 days").tag(7); Text("14 days").tag(14); Text("30 days").tag(30)
-                }
-                .pickerStyle(.segmented)
-                chart(days)
-                averages(days)
-            } header: { Text("In vs out") }
-            .listRowBackground(Color.tbCard)
-
-            Section {
-                ForEach(days.reversed()) { row($0) }
-            } header: { Text("Days") } footer: { footnote }
-            .listRowBackground(Color.tbCard)
-        }
-        .scrollContentBackground(.hidden)
-        .background(Color.tbBg)
-        .navigationTitle("Calories in / out")
+        Section {
+            ForEach(days.reversed()) { d in
+                Button { if let date = TBCalorieStore.dayFormat.date(from: d.day) { onSelect(date) } } label: { row(d) }
+                    .buttonStyle(.plain)
+            }
+        } header: { Text("Days") } footer: { footnote }
+        .listRowBackground(Color.tbCard)
     }
 
-    // ── Today ──
-
-    private func todayCard(_ t: TBEnergyDay) -> some View {
-        let left = TBEnergyMath.remaining(t, deficit: deficit)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                TBStat(label: "In", value: tbFmt0(t.inKcal ?? 0), sub: "kcal eaten", color: .tbProteinC)
-                TBStat(label: "Out", value: tbFmt0(t.outKcal), sub: "burned so far", color: .tbFatC)
-                TBStat(label: "Net", value: t.inKcal.map { tbSigned($0 - t.outKcal) } ?? "—", sub: "so far")
-            }
-            // Eaten vs projected burn for the whole day.
-            let maxV = max(t.projectedOutKcal, t.inKcal ?? 0, 1)
-            VStack(alignment: .leading, spacing: 4) {
-                TBBar(segments: [((t.inKcal ?? 0) / maxV, .tbProteinC)])
-                TBBar(segments: [(t.outKcal / maxV, .tbFatC),
-                                 ((t.projectedOutKcal - t.outKcal) / maxV, Color.tbFatC.opacity(0.35))])
-                Text("Projected burn by midnight: \(tbFmt0(t.projectedOutKcal)) kcal")
-                    .font(.caption).foregroundColor(.tbMuted)
-            }
-            Divider().overlay(Color.tbStroke)
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(left >= 0 ? "Eat up to" : "Over target by").font(.subheadline).foregroundColor(.tbMuted)
-                    Text("\(tbFmt0(abs(left))) kcal").font(.title2.bold())
-                        .foregroundColor(left >= 0 ? .tbText : .tbLossRed)
-                }
-                Spacer()
-                Text(TBEnergyTarget.label(deficit)).font(.caption).foregroundColor(.tbMuted)
-                    .multilineTextAlignment(.trailing)
-            }
+    private func macroDays(_ days: [TBEnergyDay]) -> [MacroDay] {
+        days.compactMap { d in
+            guard let e = data.food.logs[d.day], !e.isEmpty else { return nil }
+            return MacroDay(day: d.day,
+                            protein: e.reduce(0) { $0 + ($1.protein ?? 0) },
+                            carbs: e.reduce(0) { $0 + ($1.carbs ?? 0) },
+                            fat: e.reduce(0) { $0 + ($1.fat ?? 0) })
         }
-        .padding(.vertical, 4)
     }
 
-    // ── History ──
-
-    private func chart(_ days: [TBEnergyDay]) -> some View {
+    private func energyChart(_ days: [TBEnergyDay]) -> some View {
         Chart {
             ForEach(days) { d in
                 if let i = d.inKcal {
@@ -250,27 +227,50 @@ struct TBEnergyView: View {
                     .position(by: .value("Series", "Out"))
             }
         }
-        .chartForegroundStyleScale(["In": Color.tbProteinC, "Out": Color.tbFatC])
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: min(days.count, 7))) { _ in
-                AxisValueLabel().font(.caption2)
-            }
-        }
+        .chartForegroundStyleScale(["In": Color.tbGold, "Out": Color.tbMuted])
+        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 7)) { _ in AxisValueLabel().font(.caption2) } }
         .frame(height: 180)
     }
 
-    private func averages(_ days: [TBEnergyDay]) -> some View {
+    private func macroChart(_ macros: [MacroDay]) -> some View {
+        Chart {
+            ForEach(macros) { m in
+                BarMark(x: .value("Day", tbShortDay(m.day)), y: .value("g", m.protein))
+                    .foregroundStyle(by: .value("Macro", "Protein"))
+                BarMark(x: .value("Day", tbShortDay(m.day)), y: .value("g", m.carbs))
+                    .foregroundStyle(by: .value("Macro", "Carbs"))
+                BarMark(x: .value("Day", tbShortDay(m.day)), y: .value("g", m.fat))
+                    .foregroundStyle(by: .value("Macro", "Fat"))
+            }
+            RuleMark(y: .value("Protein goal", data.food.proteinGoal))
+                .foregroundStyle(Color.tbProteinC.opacity(0.6))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        }
+        .chartForegroundStyleScale(["Protein": Color.tbProteinC, "Carbs": Color.tbCarbsC, "Fat": Color.tbFatC])
+        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 7)) { _ in AxisValueLabel().font(.caption2) } }
+        .frame(height: 180)
+        .overlay {
+            if macros.isEmpty { Text("No food logged in this range.").font(.footnote).foregroundColor(.tbMuted) }
+        }
+    }
+
+    private func averages(_ days: [TBEnergyDay], _ macros: [MacroDay]) -> some View {
         // Completed days with food logged; today is still in progress.
         let logged = days.filter { !$0.isToday && $0.inKcal != nil }
-        let n = Double(logged.count)
-        let avgIn = logged.reduce(0) { $0 + ($1.inKcal ?? 0) } / max(n, 1)
-        let avgOut = logged.reduce(0) { $0 + $1.outKcal } / max(n, 1)
+        let keys = Set(logged.map(\.day))
+        let done = macros.filter { keys.contains($0.day) }
+        let n = max(Double(logged.count), 1)
+        let avgIn = logged.reduce(0) { $0 + ($1.inKcal ?? 0) } / n
+        let avgOut = logged.reduce(0) { $0 + $1.outKcal } / n
         let avgNet = avgIn - avgOut
+        let avgP = done.reduce(0) { $0 + $1.protein } / n
+        let avgC = done.reduce(0) { $0 + $1.carbs } / n
+        let avgF = done.reduce(0) { $0 + $1.fat } / n
+        let proteinDays = done.filter { $0.protein >= data.food.proteinGoal }.count
         let predicted = avgNet * 7 / TBEnergyMath.kcalPerKg
-        let actual = TBBodyStore.trendPerWeek(bodyStore.entries)
-        // How far apart the scale and the logged net are, in kcal/day.
+        let actual = TBBodyStore.trendPerWeek(data.bodyStore.entries)
         let gapKcal: Double = actual.map { abs($0 - predicted) * TBEnergyMath.kcalPerKg / 7 } ?? 0
-        let basis = "Based on \(logged.count) logged day\(logged.count == 1 ? "" : "s")."
+        let basis = "Averages over \(logged.count) logged day\(logged.count == 1 ? "" : "s"), not counting today."
         let gapText = actual == nil ? "" : " If expected and actual keep disagreeing, logging or the burn estimate is off by about \(tbFmt0(gapKcal)) kcal/day."
         return VStack(alignment: .leading, spacing: 10) {
             if logged.isEmpty {
@@ -280,35 +280,45 @@ struct TBEnergyView: View {
                     TBStat(label: "Avg in", value: tbFmt0(avgIn), sub: "kcal/day", size: 20)
                     TBStat(label: "Avg out", value: tbFmt0(avgOut), sub: "kcal/day", size: 20)
                     TBStat(label: "Avg net", value: tbSigned(avgNet), sub: "kcal/day",
-                           color: avgNet <= 0 ? .tbProteinC : .tbFatC, size: 20)
+                           color: abs(avgNet + deficit) <= 150 ? .tbProteinC : .tbText, size: 20)
+                }
+                HStack(alignment: .top) {
+                    TBStat(label: "Protein", value: "\(tbFmt0(avgP)) g", sub: "goal hit \(proteinDays)/\(logged.count)",
+                           color: .tbProteinC, size: 20)
+                    TBStat(label: "Carbs", value: "\(tbFmt0(avgC)) g", sub: "per day", color: .tbCarbsC, size: 20)
+                    TBStat(label: "Fat", value: "\(tbFmt0(avgF)) g", sub: "per day", color: .tbFatC, size: 20)
                 }
                 HStack(alignment: .top) {
                     TBStat(label: "Expected", value: String(format: "%+.2f", predicted), sub: "kg/week from net", size: 20)
                     TBStat(label: "Actual", value: actual.map { String(format: "%+.2f", $0) } ?? "—",
                            sub: actual == nil ? "needs 6+ weigh-ins" : "kg/week from scale", size: 20)
                 }
-                Text(basis + gapText)
-                    .font(.caption).foregroundColor(.tbMuted)
+                Text(basis + gapText).font(.caption).foregroundColor(.tbMuted)
             }
         }
     }
 
     private func row(_ d: TBEnergyDay) -> some View {
-        HStack {
+        let entries = data.food.logs[d.day] ?? []
+        let protein = entries.reduce(0) { $0 + ($1.protein ?? 0) }
+        let net: Double? = d.isToday ? d.inKcal.map { $0 - d.outKcal } : d.net
+        return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(d.isToday ? "Today" : tbShortDay(d.day)).font(.subheadline.weight(.semibold))
-                Text("In \(d.inKcal.map(tbFmt0) ?? "—") · Out \(tbFmt0(d.outKcal))\(d.isToday ? " so far" : "")\(d.source == .strap ? "" : "*")")
+                Text("In \(d.inKcal.map(tbFmt0) ?? "—") · Out \(tbFmt0(d.outKcal))\(d.isToday ? " so far" : "")\(d.source == .strap ? "" : "*")\(entries.isEmpty ? "" : " · P \(tbFmt0(protein)) g")")
                     .font(.caption).foregroundColor(.tbMuted)
             }
             Spacer()
-            if let net = d.isToday ? d.inKcal.map({ $0 - d.outKcal }) : d.net {
+            if let net {
                 Text(tbSigned(net)).font(.body.monospacedDigit().weight(.semibold))
                     // Within 150 kcal of the target net counts as on target.
                     .foregroundColor(abs(net + deficit) <= 150 ? .tbProteinC : .tbText)
             } else {
                 Text("not logged").font(.caption).foregroundColor(.tbMuted)
             }
+            Image(systemName: "chevron.right").font(.caption).foregroundColor(.tbMuted)
         }
+        .contentShape(Rectangle())
     }
 
     private var footnote: some View {
@@ -318,7 +328,7 @@ struct TBEnergyView: View {
 
 // MARK: - Today tile
 
-/// Full-width Today tile: in, out and how much is left to eat.
+/// Full-width Today tile: in, out, protein, and how much is left to eat. Opens the Food screen.
 struct TBEnergyTile: View {
     @ObservedObject var repo: Repository
     @ObservedObject var profile: ProfileStore
@@ -329,19 +339,21 @@ struct TBEnergyTile: View {
     var body: some View {
         let t = TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore).today()
         let left = TBEnergyMath.remaining(t, deficit: TBEnergyTarget.deficit)
+        let protein = food.entries(Date()).reduce(0) { $0 + ($1.protein ?? 0) }
         NavigationLink {
-            TBEnergyView(repo: repo, profile: profile)
+            TBToolboxScreenHost(screen: .food)
                 .background(StrandPalette.surfaceBase.ignoresSafeArea())
                 .navigationBarTitleDisplayMode(.inline)
         } label: {
             HStack(spacing: 14) {
-                figure("In", tbFmt0(t.inKcal ?? 0), .tbProteinC)
-                figure("Out", tbFmt0(t.outKcal), .tbFatC)
+                figure("In", tbFmt0(t.inKcal ?? 0), .tbGold)
+                figure("Out", tbFmt0(t.outKcal), .tbMuted)
+                figure("Protein", "\(tbFmt0(protein))g", .tbProteinC)
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(left >= 0 ? "Left to eat" : "Over by").font(StrandFont.caption)
                         .foregroundStyle(StrandPalette.textSecondary)
-                    Text("\(tbFmt0(abs(left)))").font(StrandFont.number(20))
+                    Text(tbFmt0(abs(left))).font(StrandFont.number(20))
                         .foregroundStyle(left >= 0 ? StrandPalette.textPrimary : StrandPalette.statusCritical)
                 }
                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
@@ -353,7 +365,7 @@ struct TBEnergyTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Calories: \(tbFmt0(t.inKcal ?? 0)) in, \(tbFmt0(t.outKcal)) out, \(tbFmt0(abs(left))) \(left >= 0 ? "left to eat" : "over")")
+        .accessibilityLabel("Calories: \(tbFmt0(t.inKcal ?? 0)) in, \(tbFmt0(t.outKcal)) out, \(tbFmt0(protein)) grams protein, \(tbFmt0(abs(left))) \(left >= 0 ? "left to eat" : "over")")
     }
 
     private func figure(_ label: String, _ value: String, _ color: Color) -> some View {
@@ -362,7 +374,7 @@ struct TBEnergyTile: View {
                 Circle().fill(color).frame(width: 6, height: 6)
                 Text(label).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
             }
-            Text(value).font(StrandFont.number(20)).foregroundStyle(StrandPalette.textPrimary)
+            Text(value).font(StrandFont.number(18)).foregroundStyle(StrandPalette.textPrimary)
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
     }

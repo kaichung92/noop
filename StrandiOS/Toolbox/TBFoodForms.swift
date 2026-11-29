@@ -260,7 +260,7 @@ struct TBRecipeView: View {
 struct TBGoalsView: View {
     @Environment(TBCalorieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var kcal = ""
+    @State private var deficit = TBEnergyTarget.deficit
     @State private var protein = ""
     @State private var sugar = ""
 
@@ -268,7 +268,14 @@ struct TBGoalsView: View {
         NavigationStack {
             Form {
                 Section {
-                    TBNumberRow(title: "Calories", value: $kcal, unit: "kcal")
+                    Picker("Calories", selection: $deficit) {
+                        ForEach(TBEnergyTarget.options) { Text($0.label).tag($0.deficit) }
+                    }
+                } footer: {
+                    Text("Your calorie target each day is what NOOP expects you to burn that day, minus this deficit (or plus the surplus). 0.5 kg a week ≈ 550 kcal a day.")
+                }
+                .listRowBackground(Color.tbCard)
+                Section {
                     TBNumberRow(title: "Protein", value: $protein, unit: "g")
                     TBNumberRow(title: "Sugar limit", value: $sugar, unit: "g")
                 } footer: {
@@ -278,21 +285,21 @@ struct TBGoalsView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color.tbBg)
-            .navigationTitle("Daily goals")
+            .navigationTitle("Targets")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        if let v = tbParse(kcal), v > 0 { store.kcalGoal = v }
+                        TBEnergyTarget.deficit = deficit
                         if let v = tbParse(protein), v > 0 { store.proteinGoal = v }
                         if let v = tbParse(sugar), v > 0 { store.sugarLimit = v }
                         dismiss()
                     }
                 }
             }
-            .onAppear { kcal = tbNum(store.kcalGoal); protein = tbNum(store.proteinGoal); sugar = tbNum(store.sugarLimit) }
+            .onAppear { protein = tbNum(store.proteinGoal); sugar = tbNum(store.sugarLimit) }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }

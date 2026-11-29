@@ -1,12 +1,11 @@
 import SwiftUI
 import StrandDesign
 
-/// Today tab: a calories in / out strip, then three tiles (Food, Gym, Body), each opening its screen.
+/// Today tab: a calories strip (opens the Calories screen), then Gym and Body tiles.
 struct TBTodayShortcuts: View {
     /// The Today cards' surface opacity, so the tiles match the cards around them.
     var surfaceOpacity: Double = 1
 
-    @State private var food = TBCalorieStore.shared
     @State private var gym = TBGymStore.shared
     @State private var bodyStore = TBBodyStore.shared
 
@@ -16,7 +15,6 @@ struct TBTodayShortcuts: View {
                 TBEnergyTile(repo: app.repo, profile: app.profile, surfaceOpacity: surfaceOpacity)
             }
             HStack(spacing: 8) {
-                tile(.food, icon: "fork.knife", title: "Food", value: foodValue, sub: foodSub)
                 tile(.gym, icon: "dumbbell.fill", title: "Gym", value: gymValue, sub: gymSub)
                 tile(.body, icon: "scalemass.fill", title: "Body", value: bodyValue, sub: bodySub)
             }
@@ -48,20 +46,6 @@ struct TBTodayShortcuts: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title): \(value), \(sub)")
-    }
-
-    // ── Food ──
-
-    private var todayFood: [TBLogEntry] { food.entries(Date()) }
-
-    private var foodValue: String {
-        todayFood.isEmpty ? "Log" : "\(tbFmt0(todayFood.reduce(0) { $0 + $1.kcal })) kcal"
-    }
-
-    private var foodSub: String {
-        if todayFood.isEmpty { return "\(tbFmt0(food.kcalGoal)) kcal goal" }
-        let protein = todayFood.reduce(0) { $0 + ($1.protein ?? 0) }
-        return "\(tbFmt0(protein))/\(tbFmt0(food.proteinGoal)) g protein"
     }
 
     // ── Gym ──
