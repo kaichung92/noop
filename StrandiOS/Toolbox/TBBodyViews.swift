@@ -92,8 +92,46 @@ struct TBBodyView: View {
                        sub: trend == nil ? "Needs 6+ weigh-ins over 2+ weeks" : "From the last 4 weeks", size: 18)
                 TBStat(label: "Goal", value: target.map { "\(tbFmt1($0)) kg" } ?? "—", sub: goalSub(latestAvg, target, trend), size: 18)
             }
+            if let goalFat = body_.goalFat, let target {
+                compositionGoal(currentWeight: latestAvg, currentFat: fatAvg, targetWeight: target, targetFat: goalFat)
+            }
         }
         .padding(.vertical, 6)
+    }
+
+    /// What the weight + body fat goal means in fat and lean mass, against where you are now.
+    private func compositionGoal(currentWeight: Double?, currentFat: Double?, targetWeight: Double, targetFat: Double) -> some View {
+        let targetFatKg = targetWeight * targetFat / 100
+        let targetLean = targetWeight - targetFatKg
+        let nowFatKg: Double? = currentWeight.flatMap { w in currentFat.map { w * $0 / 100 } }
+        let nowLean: Double? = currentWeight.flatMap { w in nowFatKg.map { w - $0 } }
+        return VStack(alignment: .leading, spacing: 8) {
+            Divider().overlay(Color.tbStroke)
+            HStack(alignment: .top) {
+                TBStat(label: "Goal body fat", value: "\(tbNum(targetFat))%",
+                       sub: currentFat.map { change($0 - targetFat, unit: " pts", verbs: ("to lose", "to gain")) } ?? "Log body fat",
+                       color: .tbProteinC, size: 18)
+                TBStat(label: "Goal fat mass", value: "\(tbFmt1(targetFatKg)) kg",
+                       sub: nowFatKg.map { change($0 - targetFatKg, unit: " kg", verbs: ("to lose", "to gain")) },
+                       size: 18)
+                TBStat(label: "Goal lean mass", value: "\(tbFmt1(targetLean)) kg",
+                       sub: nowLean.map { change(targetLean - $0, unit: " kg", verbs: ("to gain", "to lose"), keep: true) },
+                       size: 18)
+            }
+            if let nowLean, targetLean - nowLean > 0.5 {
+                Text("Hitting both means gaining about \(tbFmt1(targetLean - nowLean)) kg of lean mass while losing fat.")
+                    .font(.caption).foregroundColor(.tbMuted)
+            } else if let nowLean, nowLean - targetLean > 0.5 {
+                Text("Your goal weight at \(tbNum(targetFat))% means \(tbFmt1(nowLean - targetLean)) kg less lean mass than now. At your current lean mass, \(tbNum(targetFat))% would be \(tbFmt1(TBBodyStore.weightAtFat(lean: nowLean, fatPercent: targetFat))) kg.")
+                    .font(.caption).foregroundColor(.tbMuted)
+            }
+        }
+    }
+
+    /// "1.2 kg to lose" style text. `positive` is the amount in the direction of the first verb.
+    private func change(_ positive: Double, unit: String, verbs: (String, String), keep: Bool = false) -> String {
+        if abs(positive) < 0.2 { return keep ? "Keep it" : "You're there" }
+        return "\(tbFmt1(abs(positive)))\(unit) \(positive > 0 ? verbs.0 : verbs.1)"
     }
 
     private func goalSub(_ current: Double?, _ target: Double?, _ trend: Double?) -> String? {
@@ -101,7 +139,6 @@ struct TBBodyView: View {
         let diff = target - current
         if abs(diff) < 0.2 { return "You're there" }
         var s = "\(tbFmt1(abs(diff))) kg to \(diff < 0 ? "lose" : "gain")"
-        if let goalFat = body_.goalFat { s = "\(tbNum(goalFat))% body fat · " + s }
         if let trend, trend != 0, (diff < 0) == (trend < 0) {
             let weeks = abs(diff / trend)
             s += " · ~\(Int(weeks.rounded())) wk at this pace"
@@ -193,27 +230,27 @@ struct TBWeighInView: View {
 struct TBBodyGoalView: View {
     @Environment(TBBodyStore.self) private var body_
     @Environment(\.dismiss) private var dismiss
-    @State private var byFat = false
-    @State private var value = ""
+    @State private var weight = ""
+    @State private var fat = ""
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Goal", selection: $byFat) {
-                        Text("Weight").tag(false)
-                        Text("Body fat %").tag(true)
-                    }
-                    .pickerStyle(.segmented)
                     HStack {
-                        Text(byFat ? "Target body fat" : "Target weight")
+                        Text("Target weight")
                         Spacer()
-                        TextField("—", text: $value).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-                        Text(byFat ? "%" : "kg").foregroundColor(.tbMuted)
+                        TextField("—", text: $weight).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
+                        Text("kg").foregroundColor(.tbMuted)
+                    }
+                    HStack {
+                        Text("Target body fat")
+                        Spacer()
+                        TextField("—", text: $fat).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
+                        Text("%").foregroundColor(.tbMuted)
                     }
                 } footer: {
-                    Text(byFat ? "A body-fat goal is turned into a target weight using your current lean mass, assuming only fat changes."
-                               : "Leave empty and save to clear the goal.")
+                    Text("Set either or both. With both, the Body screen shows the fat and lean mass that goal means. With body fat only, the target weight comes from your current lean mass, assuming only fat changes. Leave a field empty to clear it.")
                 }
                 .listRowBackground(Color.tbCard)
             }
@@ -225,15 +262,16 @@ struct TBBodyGoalView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        let v = tbParseBody(value)
-                        body_.setGoal(weight: byFat ? nil : v, fat: byFat ? v : nil)
+                        let w = tbParseBody(weight).flatMap { $0 > 0 ? $0 : nil }
+                        let f = tbParseBody(fat).flatMap { $0 > 0 && $0 < 70 ? $0 : nil }
+                        body_.setGoal(weight: w, fat: f)
                         dismiss()
                     }
                 }
             }
             .onAppear {
-                if let f = body_.goalFat { byFat = true; value = tbNum(f) }
-                else if let w = body_.goalWeight { value = tbNum(w) }
+                weight = body_.goalWeight.map(tbNum) ?? ""
+                fat = body_.goalFat.map(tbNum) ?? ""
             }
         }
         .presentationDetents([.medium])

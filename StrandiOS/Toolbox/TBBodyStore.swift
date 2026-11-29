@@ -21,7 +21,7 @@ final class TBBodyStore {
 
     /// All entries, oldest first.
     var entries: [TBBodyEntry] = [] { didSet { save(); syncWeightToNOOP() } }
-    /// The goal is either a weight or a body fat %, never both.
+    /// Goal weight and goal body fat %. Either or both.
     var goalWeight: Double? = nil { didSet { save() } }
     var goalFat: Double? = nil { didSet { save() } }
 
@@ -94,10 +94,11 @@ final class TBBodyStore {
         }
     }
 
+    /// Weight and body fat goals are independent; either or both can be set.
     func setGoal(weight: Double?, fat: Double?) {
         loading = true
         goalWeight = weight
-        goalFat = weight == nil ? fat : nil
+        goalFat = fat
         loading = false
         save()
     }
