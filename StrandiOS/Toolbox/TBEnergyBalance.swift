@@ -205,7 +205,7 @@ struct TBEnergyData {
         let strap = n > 0 ? logged.reduce(0) { $0 + $1.outKcal } / n : 0
 
         // Weigh-ins in the same window, and the trend through them. The latest must be from the last week.
-        let todayNum = TBBodyStore.dayNumber(TBCalorieStore.dayFormat.string(from: now))
+        let todayNum = TBBodyStore.dayNumber(todayKey(now: now))
         let recent = bodyStore.entries.filter { (todayNum - TBCalibration.windowDays...todayNum).contains(TBBodyStore.dayNumber($0.date)) }
         let fresh = recent.last.map { todayNum - TBBodyStore.dayNumber($0.date) <= 7 } ?? false
         let trend = fresh ? TBBodyStore.trendPerWeek(recent) : nil
@@ -222,34 +222,61 @@ struct TBEnergyData {
         day.projectedOutKcal * calibration.factor
     }
 
-    /// The last `count` days, oldest first, ending today.
+    /// NOOP's current day, the same one its Today screen shows (rolls at 04:00 or on waking, not midnight).
+    func todayKey(now: Date = Date()) -> String { TBDay.todayKey(repo, now: now) }
+
+    /// The last `count` days, oldest first, ending on NOOP's current day.
     func days(_ count: Int, now: Date = Date()) -> [TBEnergyDay] {
         let cal = Calendar.current
         let strap = strapByDay
+        let todayKey = self.todayKey(now: now)
+        guard let base = TBDay.date(todayKey) else { return [] }
         return (0..<count).reversed().compactMap { back in
-            cal.date(byAdding: .day, value: -back, to: now).map { energy(on: $0, now: now, strap: strap) }
+            cal.date(byAdding: .day, value: -back, to: base).map {
+                energy(on: $0, now: now, todayKey: todayKey, strap: strap)
+            }
         }
     }
 
-    /// One day's in / out. Future days are treated as today.
+    /// One day's in / out.
     func energy(on date: Date, now: Date = Date()) -> TBEnergyDay {
-        energy(on: date, now: now, strap: strapByDay)
+        energy(on: date, now: now, todayKey: todayKey(now: now), strap: strapByDay)
     }
 
-    func today(now: Date = Date()) -> TBEnergyDay { energy(on: now, now: now) }
+    func today(now: Date = Date()) -> TBEnergyDay {
+        let key = todayKey(now: now)
+        return energy(on: TBDay.date(key) ?? now, now: now, todayKey: key, strap: strapByDay)
+    }
 
     private var strapByDay: [String: Double?] {
         Dictionary(repo.days.map { ($0.day, $0.activeKcalEst) }, uniquingKeysWith: { a, b in a ?? b })
     }
 
-    private func energy(on date: Date, now: Date, strap: [String: Double?]) -> TBEnergyDay {
+    private func energy(on date: Date, now: Date, todayKey: String, strap: [String: Double?]) -> TBEnergyDay {
         let key = TBCalorieStore.dayFormat.string(from: date)
         let logged = food.logs[key] ?? []
         let inKcal = logged.isEmpty ? nil : logged.reduce(0) { $0 + $1.kcal }
+        // How much of this day has passed. NOOP's day can still be open after midnight; then it is ~all gone.
+        let start = Calendar.current.startOfDay(for: date)
+        let elapsed = min(max(now.timeIntervalSince(start) / 86_400, 0), 1)
         return TBEnergyMath.day(key, inKcal: inKcal, strapKcal: strap[key] ?? nil, bmr: bmr,
-                                isToday: Calendar.current.isDate(date, inSameDayAs: now) || date > now,
-                                elapsed: TBEnergyMath.elapsedFraction(now))
+                                isToday: key >= todayKey, elapsed: elapsed)
     }
+}
+
+/// The day the tracker treats as "today": NOOP's own Today day, so food, burn and the Calories tile on
+/// Today always describe the same day. Between midnight and 04:00 (before waking) that is still yesterday.
+@MainActor
+enum TBDay {
+    static func todayKey(_ repo: Repository? = AppModel.shared?.repo, now: Date = Date()) -> String {
+        repo?.today?.day ?? Repository.logicalDayKey(now)
+    }
+
+    static func todayDate(_ repo: Repository? = AppModel.shared?.repo, now: Date = Date()) -> Date {
+        date(todayKey(repo, now: now)) ?? now
+    }
+
+    nonisolated static func date(_ key: String) -> Date? { TBCalorieStore.dayFormat.date(from: key) }
 }
 
 func tbSigned(_ v: Double) -> String {
@@ -451,7 +478,7 @@ struct TBEnergyTile: View {
         let t = data.today()
         let left = TBEnergyMath.remaining(burn: data.targetBurn(t, calibration: data.calibration()),
                                           eaten: t.inKcal ?? 0, deficit: TBEnergyTarget.deficit)
-        let protein = food.entries(Date()).reduce(0) { $0 + ($1.protein ?? 0) }
+        let protein = food.entries(TBDay.todayDate(repo)).reduce(0) { $0 + ($1.protein ?? 0) }
         NavigationLink {
             TBToolboxScreenHost(screen: .food)
                 .background(StrandPalette.surfaceBase.ignoresSafeArea())

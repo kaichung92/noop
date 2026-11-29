@@ -9,7 +9,8 @@ struct TBFoodView: View {
     @ObservedObject var profile: ProfileStore
     @State private var bodyStore = TBBodyStore.shared
     @State private var deficit = TBEnergyTarget.deficit
-    @State private var day = Date()
+    /// The day picked with ‹ ›, or nil for NOOP's current day.
+    @State private var pickedDay: Date?
     @State private var sheet: Sheet?
     @State private var confirmClear = false
 
@@ -18,6 +19,11 @@ struct TBFoodView: View {
         var id: Int { hashValue }
     }
 
+    /// The day on screen. Defaults to NOOP's Today day, which stays on yesterday until 04:00 or waking.
+    private var day: Date { pickedDay ?? TBDay.todayDate(repo) }
+    private var dayKey: String { TBCalorieStore.dayFormat.string(from: day) }
+    private var todayKey: String { TBDay.todayKey(repo) }
+    private var isShowingToday: Bool { dayKey >= todayKey }
     private var entries: [TBLogEntry] { store.entries(day) }
     private var data: TBEnergyData { TBEnergyData(repo: repo, profile: profile, food: store, bodyStore: bodyStore) }
 
@@ -64,7 +70,7 @@ struct TBFoodView: View {
             }
             .listRowBackground(Color.tbCard)
 
-            TBEnergyHistory(data: data, deficit: deficit) { day = $0 }
+            TBEnergyHistory(data: data, deficit: deficit) { pickedDay = $0 }
         }
         .scrollContentBackground(.hidden)
         .background(Color.tbBg)
@@ -126,7 +132,7 @@ struct TBFoodView: View {
                 Text(dayTitle).font(.headline)
                 Spacer()
                 Button { shift(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(.bordered)
-                    .disabled(Calendar.current.isDateInToday(day))
+                    .disabled(isShowingToday)
             }
 
             // In vs out
@@ -142,7 +148,7 @@ struct TBFoodView: View {
                 TBBar(segments: [(energy.outKcal / barMax, .tbMuted),
                                  ((energy.projectedOutKcal - energy.outKcal) / barMax, Color.tbMuted.opacity(0.35))])
                 if isToday {
-                    Text("Projected burn by midnight: \(tbFmt0(energy.projectedOutKcal)) kcal")
+                    Text("Projected burn for the day: \(tbFmt0(energy.projectedOutKcal)) kcal")
                         .font(.caption).foregroundColor(.tbMuted)
                 }
             }
@@ -225,13 +231,15 @@ struct TBFoodView: View {
 
     private var dayTitle: String {
         let nice = day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
-        if Calendar.current.isDateInToday(day) { return "Today · \(nice)" }
-        if Calendar.current.isDateInYesterday(day) { return "Yesterday · \(nice)" }
+        if isShowingToday { return "Today · \(nice)" }
+        if let y = Calendar.current.date(byAdding: .day, value: -1, to: TBDay.todayDate(repo)),
+           Calendar.current.isDate(day, inSameDayAs: y) { return "Yesterday · \(nice)" }
         return nice
     }
 
     private func shift(_ days: Int) {
-        guard let next = Calendar.current.date(byAdding: .day, value: days, to: day), next <= Date() else { return }
-        day = next
+        guard let next = Calendar.current.date(byAdding: .day, value: days, to: day) else { return }
+        let key = TBCalorieStore.dayFormat.string(from: next)
+        pickedDay = key >= todayKey ? nil : next
     }
 }
