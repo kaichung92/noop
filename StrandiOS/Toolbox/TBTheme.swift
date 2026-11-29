@@ -51,7 +51,7 @@ func tbMacroText(_ prefix: String, _ p: Double?, _ c: Double?, _ f: Double?, _ s
     t = t + Text(" · ").foregroundColor(.tbMuted)
     for (i, part) in parts.enumerated() {
         if i > 0 { t = t + Text("  ") }
-        t = t + Text("\(part.0) \(part.1.map(fmt1) ?? "–")g").foregroundColor(part.2)
+        t = t + Text("\(part.0) \(part.1.map(tbFmt1) ?? "–")g").foregroundColor(part.2)
     }
     return t
 }
