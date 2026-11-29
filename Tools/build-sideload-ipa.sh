@@ -17,7 +17,12 @@ OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"   # absolute, since zi
 SPEC="project.sideload.yml"
 
 # Put the normal project back afterwards, so Xcode keeps building the watch app as usual.
-cleanup() { rm -f "$SPEC"; xcodegen generate >/dev/null 2>&1 || true; }
+# Also restore the tracked Info.plists xcodegen rewrites, so the next `git pull` isn't blocked by them.
+cleanup() {
+  rm -f "$SPEC"
+  xcodegen generate >/dev/null 2>&1 || true
+  git ls-files -m -- '*Info.plist' | xargs git checkout -- 2>/dev/null || true
+}
 trap cleanup EXIT
 
 # Drop only the NOOPiOS → NOOPWatch embed dependency.
