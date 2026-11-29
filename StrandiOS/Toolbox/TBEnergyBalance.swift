@@ -268,11 +268,13 @@ struct TBEnergyData {
 /// Today always describe the same day. Between midnight and 04:00 (before waking) that is still yesterday.
 @MainActor
 enum TBDay {
-    static func todayKey(_ repo: Repository? = AppModel.shared?.repo, now: Date = Date()) -> String {
-        repo?.today?.day ?? Repository.logicalDayKey(now)
+    /// `repo` nil = the running app's repository. (Resolved in the body: a default argument can't read
+    /// the main-actor `AppModel.shared`.)
+    static func todayKey(_ repo: Repository? = nil, now: Date = Date()) -> String {
+        (repo ?? AppModel.shared?.repo)?.today?.day ?? Repository.logicalDayKey(now)
     }
 
-    static func todayDate(_ repo: Repository? = AppModel.shared?.repo, now: Date = Date()) -> Date {
+    static func todayDate(_ repo: Repository? = nil, now: Date = Date()) -> Date {
         date(todayKey(repo, now: now)) ?? now
     }
 
