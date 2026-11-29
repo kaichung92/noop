@@ -48,6 +48,31 @@ enum TBEnergyMath {
         return max(0, v)
     }
 
+    /// Resting metabolism from lean mass (Katch–McArdle). More accurate than a weight-only formula
+    /// when body fat is known, especially for people carrying more muscle than average.
+    static func bmrKatchMcArdle(leanKg: Double) -> Double { max(0, 370 + 21.6 * leanKg) }
+
+    /// Your real average daily burn, from what you ate and what the scale did:
+    /// average intake minus the energy your weight change accounts for.
+    static func observedBurn(avgIn: Double, kgPerWeek: Double) -> Double {
+        avgIn - kgPerWeek * kcalPerKg / 7
+    }
+
+    /// How far to trust the observed burn over the strap's estimate, 0...1. Grows with logged days
+    /// (full at 28) and weigh-ins (full at 12). Zero below the minimums.
+    static func calibrationWeight(loggedDays: Int, weighIns: Int) -> Double {
+        guard loggedDays >= TBCalibration.minLoggedDays, weighIns >= TBCalibration.minWeighIns else { return 0 }
+        return min(1, Double(loggedDays) / 28) * min(1, Double(weighIns) / 12)
+    }
+
+    /// The multiplier applied to the strap's burn: observed / strap, clamped to ±30 %, then blended
+    /// toward 1 by `weight`.
+    static func calibrationFactor(observed: Double, strap: Double, weight: Double) -> Double {
+        guard strap > 0, observed > 0 else { return 1 }
+        let ratio = min(max(observed / strap, 0.7), 1.3)
+        return 1 + weight * (ratio - 1)
+    }
+
     /// Fraction of `now`'s local day already gone, 0...1.
     static func elapsedFraction(_ now: Date, calendar: Calendar = .current) -> Double {
         let start = calendar.startOfDay(for: now)
@@ -69,10 +94,38 @@ enum TBEnergyMath {
                            source: source, isToday: isToday)
     }
 
-    /// How much more to eat today to land on `deficit` (positive = deficit target). Negative = over.
-    static func remaining(_ today: TBEnergyDay, deficit: Double) -> Double {
-        today.projectedOutKcal - deficit - (today.inKcal ?? 0)
+    /// How much more to eat to land on `deficit` (positive = deficit target), given the day's
+    /// calibrated burn. Negative = over.
+    static func remaining(burn: Double, eaten: Double, deficit: Double) -> Double {
+        burn - deficit - eaten
     }
+}
+
+/// The weight-trend correction to the strap's burn estimate.
+struct TBCalibration {
+    static let minLoggedDays = 14
+    static let minWeighIns = 6
+    /// Days looked back over, not counting today.
+    static let windowDays = 28
+
+    /// Multiplier on the strap's burn (1 = no change).
+    let factor: Double
+    /// 0...1, how much the observed burn is trusted.
+    let weight: Double
+    let loggedDays: Int
+    let weighIns: Int
+    /// Burn implied by intake and the scale, kcal/day. Nil until there are enough weigh-ins.
+    let observedBurn: Double?
+    /// The strap's average burn over the same logged days, kcal/day.
+    let strapBurn: Double
+
+    var isActive: Bool { weight > 0 }
+}
+
+/// Where the resting-burn figure comes from.
+enum TBRestingSource {
+    case leanMass(fatPercent: Double)
+    case weightOnly
 }
 
 // MARK: - Settings
@@ -116,8 +169,57 @@ struct TBEnergyData {
         (TBBodyStore.rollingAverage(bodyStore.entries) { $0.weight }.last ?? nil) ?? profile.weightKg
     }
 
+    /// 7-day average body fat at the latest weigh-in that has one, if it is from the last 30 days.
+    var recentFatPercent: Double? {
+        let withFat = bodyStore.entries.filter { $0.fat != nil }
+        guard let last = withFat.last,
+              TBBodyStore.dayNumber(TBCalorieStore.dayFormat.string(from: Date())) - TBBodyStore.dayNumber(last.date) <= 30
+        else { return nil }
+        return TBBodyStore.rollingAverage(withFat) { $0.fat }.last ?? nil
+    }
+
+    /// `recentFatPercent` when it is a plausible reading.
+    private var usableFatPercent: Double? {
+        recentFatPercent.flatMap { $0 > 2 && $0 < 70 ? $0 : nil }
+    }
+
+    var restingSource: TBRestingSource {
+        if let fat = usableFatPercent { return .leanMass(fatPercent: fat) }
+        return .weightOnly
+    }
+
+    /// Resting burn per day: Katch–McArdle from lean mass when body fat is known, else Harris–Benedict.
     var bmr: Double {
-        TBEnergyMath.bmr(weightKg: weightKg, heightCm: profile.heightCm, age: Double(profile.age), sex: profile.sex)
+        if let fat = usableFatPercent {
+            return TBEnergyMath.bmrKatchMcArdle(leanKg: weightKg * (1 - fat / 100))
+        }
+        return TBEnergyMath.bmr(weightKg: weightKg, heightCm: profile.heightCm, age: Double(profile.age), sex: profile.sex)
+    }
+
+    /// The weight-trend correction, from the last 28 completed days.
+    func calibration(now: Date = Date()) -> TBCalibration {
+        let window = days(TBCalibration.windowDays + 1, now: now).filter { !$0.isToday }
+        let logged = window.filter { $0.inKcal != nil }
+        let n = Double(logged.count)
+        let avgIn = n > 0 ? logged.reduce(0) { $0 + ($1.inKcal ?? 0) } / n : 0
+        let strap = n > 0 ? logged.reduce(0) { $0 + $1.outKcal } / n : 0
+
+        // Weigh-ins in the same window, and the trend through them. The latest must be from the last week.
+        let todayNum = TBBodyStore.dayNumber(TBCalorieStore.dayFormat.string(from: now))
+        let recent = bodyStore.entries.filter { (todayNum - TBCalibration.windowDays...todayNum).contains(TBBodyStore.dayNumber($0.date)) }
+        let fresh = recent.last.map { todayNum - TBBodyStore.dayNumber($0.date) <= 7 } ?? false
+        let trend = fresh ? TBBodyStore.trendPerWeek(recent) : nil
+
+        let observed = trend.map { TBEnergyMath.observedBurn(avgIn: avgIn, kgPerWeek: $0) }
+        let weight = observed == nil ? 0 : TBEnergyMath.calibrationWeight(loggedDays: logged.count, weighIns: recent.count)
+        let factor = observed.map { TBEnergyMath.calibrationFactor(observed: $0, strap: strap, weight: weight) } ?? 1
+        return TBCalibration(factor: factor, weight: weight, loggedDays: logged.count, weighIns: recent.count,
+                             observedBurn: observed, strapBurn: strap)
+    }
+
+    /// The burn the calorie target is built on: the day's projected burn, corrected by the weight trend.
+    func targetBurn(_ day: TBEnergyDay, calibration: TBCalibration) -> Double {
+        day.projectedOutKcal * calibration.factor
     }
 
     /// The last `count` days, oldest first, ending today.
@@ -269,6 +371,7 @@ struct TBEnergyHistory: View {
         let proteinDays = done.filter { $0.protein >= data.food.proteinGoal }.count
         let predicted = avgNet * 7 / TBEnergyMath.kcalPerKg
         let actual = TBBodyStore.trendPerWeek(data.bodyStore.entries)
+        let cal = data.calibration()
         let gapKcal: Double = actual.map { abs($0 - predicted) * TBEnergyMath.kcalPerKg / 7 } ?? 0
         let basis = "Averages over \(logged.count) logged day\(logged.count == 1 ? "" : "s"), not counting today."
         let gapText = actual == nil ? "" : " If expected and actual keep disagreeing, logging or the burn estimate is off by about \(tbFmt0(gapKcal)) kcal/day."
@@ -292,6 +395,8 @@ struct TBEnergyHistory: View {
                     TBStat(label: "Expected", value: String(format: "%+.2f", predicted), sub: "kg/week from net", size: 20)
                     TBStat(label: "Actual", value: actual.map { String(format: "%+.2f", $0) } ?? "—",
                            sub: actual == nil ? "needs 6+ weigh-ins" : "kg/week from scale", size: 20)
+                    TBStat(label: "Real burn", value: cal.observedBurn.map(tbFmt0) ?? "—",
+                           sub: cal.observedBurn == nil ? "needs weigh-ins" : "kcal/day, last 4 wk", size: 20)
                 }
                 Text(basis + gapText).font(.caption).foregroundColor(.tbMuted)
             }
@@ -322,7 +427,12 @@ struct TBEnergyHistory: View {
     }
 
     private var footnote: some View {
-        Text("Out is NOOP's heart-rate estimate of your whole-day burn (resting + active). * means the strap was off for much of the day, so resting metabolism (\(tbFmt0(data.bmr)) kcal/day at \(tbFmt1(data.weightKg)) kg) was used instead. Estimates, not lab measurements.")
+        let resting: String
+        switch data.restingSource {
+        case .leanMass(let fat): resting = "\(tbFmt0(data.bmr)) kcal/day from your lean mass at \(tbFmt1(data.weightKg)) kg and \(tbNum((fat * 10).rounded() / 10))% body fat"
+        case .weightOnly: resting = "\(tbFmt0(data.bmr)) kcal/day at \(tbFmt1(data.weightKg)) kg; log body fat for a lean-mass figure"
+        }
+        return Text("Out is NOOP's heart-rate estimate of your whole-day burn (resting + active). * means the strap was off for much of the day, so your resting burn (\(resting)) was used instead. Estimates, not lab measurements.")
     }
 }
 
@@ -337,8 +447,10 @@ struct TBEnergyTile: View {
     @State private var bodyStore = TBBodyStore.shared
 
     var body: some View {
-        let t = TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore).today()
-        let left = TBEnergyMath.remaining(t, deficit: TBEnergyTarget.deficit)
+        let data = TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore)
+        let t = data.today()
+        let left = TBEnergyMath.remaining(burn: data.targetBurn(t, calibration: data.calibration()),
+                                          eaten: t.inKcal ?? 0, deficit: TBEnergyTarget.deficit)
         let protein = food.entries(Date()).reduce(0) { $0 + ($1.protein ?? 0) }
         NavigationLink {
             TBToolboxScreenHost(screen: .food)

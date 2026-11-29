@@ -91,7 +91,7 @@ struct TBFoodView: View {
             }
             .environment(store)
         }
-        .onAppear { store.syncAllToNOOPOnce() }
+        .onAppear { store.syncAllToNOOPOnce(); bodyStore.syncWeightToNOOP() }
         .onChange(of: sheet == nil) { _, closed in if closed { deficit = TBEnergyTarget.deficit } }
         .confirmationDialog("Clear this day's log?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { store.clear(day) }
@@ -110,8 +110,10 @@ struct TBFoodView: View {
         let sugar = entries.reduce(0) { $0 + ($1.sugar ?? 0) }
         let sugarOver = sugar > store.sugarLimit
         let unknown = entries.filter { $0.protein == nil }.count
-        // Calorie target for the day = projected burn minus the target deficit.
-        let target = max(energy.projectedOutKcal - deficit, 0)
+        // Calorie target for the day = projected burn, corrected by the weight trend, minus the deficit.
+        let cal = data.calibration()
+        let burn = data.targetBurn(energy, calibration: cal)
+        let target = max(burn - deficit, 0)
         let left = target - kcal
         let kp = protein * 4, kc = carbs * 4, kf = fat * 9
         let macroKcal = kp + kc + kf
@@ -157,6 +159,7 @@ struct TBFoodView: View {
                     Text("Target \(tbFmt0(target)) kcal").font(.caption.weight(.semibold)).foregroundColor(.tbMuted)
                 }
             }
+            calibrationNote(cal, burn: burn, projected: energy.projectedOutKcal)
 
             Divider().overlay(Color.tbStroke)
 
@@ -180,6 +183,29 @@ struct TBFoodView: View {
             }
         }
         .padding(.vertical, 6)
+    }
+
+    /// Says which burn the target is built on, and how far the weight trend has moved it.
+    private func calibrationNote(_ cal: TBCalibration, burn: Double, projected: Double) -> some View {
+        let text: String
+        let icon: String
+        if cal.isActive {
+            let diff = burn - projected
+            let pctText = String(format: "%+.0f%%", (cal.factor - 1) * 100)
+            icon = "scalemass"
+            text = "Burn adjusted \(pctText) (\(tbSigned(diff)) kcal) from your weight trend: \(cal.loggedDays) logged days and \(cal.weighIns) weigh-ins in the last 4 weeks, trusted \(Int((cal.weight * 100).rounded()))%."
+        } else {
+            let needDays = max(TBCalibration.minLoggedDays - cal.loggedDays, 0)
+            let needWeighIns = max(TBCalibration.minWeighIns - cal.weighIns, 0)
+            var parts: [String] = []
+            if needDays > 0 { parts.append("\(needDays) more logged day\(needDays == 1 ? "" : "s")") }
+            if needWeighIns > 0 { parts.append("\(needWeighIns) more weigh-in\(needWeighIns == 1 ? "" : "s")") }
+            icon = "waveform.path.ecg"
+            text = parts.isEmpty
+                ? "Using the strap's burn estimate. It starts adjusting from your weight trend once your weigh-ins span 2 weeks, with one in the last 7 days."
+                : "Using the strap's burn estimate. It starts adjusting from your weight trend after \(parts.joined(separator: " and ")) (last 4 weeks)."
+        }
+        return Label(text, systemImage: icon).font(.caption).foregroundColor(.tbMuted)
     }
 
     private func pct(_ part: Double, _ total: Double) -> String {

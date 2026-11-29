@@ -20,7 +20,7 @@ final class TBBodyStore {
     static let shared = TBBodyStore()
 
     /// All entries, oldest first.
-    var entries: [TBBodyEntry] = [] { didSet { save() } }
+    var entries: [TBBodyEntry] = [] { didSet { save(); syncWeightToNOOP() } }
     /// The goal is either a weight or a body fat %, never both.
     var goalWeight: Double? = nil { didSet { save() } }
     var goalFat: Double? = nil { didSet { save() } }
@@ -69,7 +69,7 @@ final class TBBodyStore {
     /// Merges a body.json exported from the Android Toolbox: days already logged here are kept.
     func importAndroid(_ data: Data) -> Bool {
         let ok = apply(data, merge: true)
-        if ok { save() }
+        if ok { save(); syncWeightToNOOP() }
         return ok
     }
 
@@ -79,6 +79,20 @@ final class TBBodyStore {
     }
 
     func delete(_ date: String) { entries.removeAll { $0.date == date } }
+
+    /// Keeps NOOP's profile weight on the 7-day average weigh-in, so the strap's own calorie estimate
+    /// uses the same weight as Toolbox. Skipped when the latest weigh-in is over 30 days old.
+    func syncWeightToNOOP() {
+        guard !loading, let lastDate = entries.last?.date,
+              let avg = Self.rollingAverage(entries, { $0.weight }).last ?? nil else { return }
+        let rounded = (avg * 10).rounded() / 10
+        Task { @MainActor in
+            let todayNum = Self.dayNumber(TBGymStore.dayFormat.string(from: Date()))
+            guard todayNum - Self.dayNumber(lastDate) <= 30, rounded > 20,
+                  let profile = AppModel.shared?.profile, abs(profile.weightKg - rounded) >= 0.1 else { return }
+            profile.weightKg = rounded
+        }
+    }
 
     func setGoal(weight: Double?, fat: Double?) {
         loading = true
