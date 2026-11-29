@@ -73,6 +73,16 @@ enum TBAPIKeyStore {
     }
 
     static func clear() { SecItemDelete(query as CFDictionary) }
+
+    /// The Coach's key, but only when the Coach saved it for Anthropic. A key saved for another
+    /// provider (OpenAI, Gemini, a custom URL) is never sent to Anthropic.
+    static var coachKey: String? {
+        guard AIKeyStore.ownerProvider == AIProvider.anthropic.rawValue else { return nil }
+        return AIKeyStore.read()
+    }
+
+    /// The key estimates use: the Toolbox's own key if one is saved, otherwise the Coach's Anthropic key.
+    static var effectiveKey: String? { get() ?? coachKey }
 }
 
 // MARK: - Estimator
@@ -265,14 +275,14 @@ struct TBAIEstimateView: View {
     @State private var error: String?
     @State private var showSettings = false
 
-    private var hasKey: Bool { TBAPIKeyStore.get() != nil }
+    private var hasKey: Bool { TBAPIKeyStore.effectiveKey != nil }
 
     var body: some View {
         NavigationStack {
             Form {
                 if !hasKey {
                     Section {
-                        Text("Add your Anthropic API key first. It stays on this iPhone, in the Keychain.")
+                        Text("Add an Anthropic API key first, here or in NOOP's Coach settings (with Anthropic as the provider). It stays on this iPhone, in the Keychain.")
                             .font(.footnote).foregroundColor(.tbMuted)
                         Button("Open AI settings") { showSettings = true }
                     }
@@ -395,7 +405,7 @@ struct TBAIEstimateView: View {
     }
 
     private func run() {
-        guard let key = TBAPIKeyStore.get() else { showSettings = true; return }
+        guard let key = TBAPIKeyStore.effectiveKey else { showSettings = true; return }
         error = nil
         running = true
         let shots = images
@@ -438,6 +448,9 @@ struct TBAISettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    if !saved && TBAPIKeyStore.coachKey != nil {
+                        Label("Using your Coach's Anthropic key", systemImage: "checkmark.seal.fill").foregroundColor(.tbProteinC)
+                    }
                     if saved {
                         HStack {
                             Label("API key saved", systemImage: "checkmark.seal.fill").foregroundColor(.tbProteinC)
@@ -449,7 +462,7 @@ struct TBAISettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: { Text("Anthropic API key") } footer: {
-                    Text("Create one at console.anthropic.com. It's stored in this iPhone's Keychain and only sent to Anthropic with your estimates. Each estimate is billed to your Anthropic account.")
+                    Text("Leave this empty to use the key you set in NOOP's Coach (only when Coach's provider is Anthropic). A key saved here is used instead and only for food estimates. Keys stay in this iPhone's Keychain and are only sent to Anthropic. Each estimate is billed to your Anthropic account.")
                 }
                 .listRowBackground(Color.tbCard)
 
