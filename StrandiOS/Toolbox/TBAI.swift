@@ -82,7 +82,7 @@ enum TBAPIKeyStore {
     }
 
     /// The key estimates use: the Toolbox's own key if one is saved, otherwise the Coach's Anthropic key.
-    static var effectiveKey: String? { get() ?? coachKey }
+    static var effectiveKey: String? { Self.get() ?? coachKey }
 }
 
 // MARK: - Estimator
