@@ -1,0 +1,488 @@
+import SwiftUI
+import PhotosUI
+import Security
+import UIKit
+import StrandDesign
+
+// MARK: - Settings
+
+/// Models offered for AI estimates.
+enum TBAIModel: String, CaseIterable, Identifiable {
+    case opus = "claude-opus-5-5"
+    case sonnet = "claude-sonnet-5-5"
+    case haiku = "claude-haiku-5-5"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .opus: return "Claude Opus 5.5"
+        case .sonnet: return "Claude Sonnet 5.5"
+        case .haiku: return "Claude Haiku 5.5"
+        }
+    }
+
+    var blurb: String {
+        switch self {
+        case .opus: return "Most accurate on mixed plates and portion sizes"
+        case .sonnet: return "Nearly as good, faster and cheaper"
+        case .haiku: return "Fastest, fine for simple foods or text-only"
+        }
+    }
+}
+
+/// The chosen model (not a secret, so UserDefaults is fine).
+enum TBAISettings {
+    private static let modelKey = "toolbox.ai.model"
+    static var model: TBAIModel {
+        get { UserDefaults.standard.string(forKey: modelKey).flatMap(TBAIModel.init(rawValue:)) ?? .opus }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: modelKey) }
+    }
+}
+
+/// The user's Anthropic API key, kept in the Keychain (this device only, not in backups).
+enum TBAPIKeyStore {
+    private static let service = "toolbox.anthropic"
+    private static let account = "api-key"
+
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    static func get() -> String? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let data = out as? Data,
+              let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else { return nil }
+        return key
+    }
+
+    @discardableResult
+    static func set(_ key: String) -> Bool {
+        clear()
+        var q = query
+        q[kSecValueData as String] = Data(key.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func clear() { SecItemDelete(query as CFDictionary) }
+}
+
+// MARK: - Estimator
+
+struct TBItemEstimate: Identifiable, Hashable {
+    let id = UUID()
+    var name: String
+    var portion: String
+    var grams: Double
+    var kcal: Double
+    var protein: Double
+    var carbs: Double
+    var fat: Double
+    var sugar: Double
+    var note: String
+}
+
+struct TBMealEstimate {
+    var mealName: String
+    var items: [TBItemEstimate]
+    var notes: String
+}
+
+struct TBEstimateError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Sends meal photos and/or a description to Claude and gets back an itemised nutrition estimate.
+enum TBPhotoEstimator {
+
+    static let maxEdge: CGFloat = 1568   // larger images are downscaled by the API anyway
+
+    private static let system = """
+    You estimate nutrition for a personal food log from a meal photo, the user's description, or both.
+    The user lives in Singapore, so hawker dishes, kopi and bubble tea are common, and local terms
+    like "siew dai" (less sugar), "kosong" (no sugar) or "add rice" may appear.
+    There may be several photos of the same meal from different angles - count each item only once.
+    Identify each distinct food or drink and estimate its portion - from visual cues (plate and bowl
+    size, utensils) when there is a photo, otherwise from typical servings - then give your best
+    nutrition estimate for that portion. Sugar means total sugars.
+    The user knows what they ate: when their description conflicts with the photo, follow the description.
+    When something is ambiguous, choose the most likely option and state the assumption in notes.
+    If there is no food or drink to estimate, return an empty items list and say so in notes.
+    Always answer by calling the record_meal tool.
+    """
+
+    private static let toolName = "record_meal"
+
+    private static var mealSchema: [String: Any] {
+        let num: [String: Any] = ["type": "number"]
+        let item: [String: Any] = [
+            "type": "object",
+            "required": ["name", "portion", "grams", "kcal", "protein_g", "carbs_g", "fat_g", "sugar_g", "note"],
+            "properties": [
+                "name": ["type": "string"],
+                "portion": ["type": "string", "description": "Estimated portion, e.g. \"1 plate\" or \"1 cup\""],
+                "grams": num, "kcal": num, "protein_g": num, "carbs_g": num, "fat_g": num, "sugar_g": num,
+                "note": ["type": "string", "description": "Assumptions about this item only, in one short sentence; empty if none"],
+            ] as [String: Any],
+        ]
+        return [
+            "type": "object",
+            "required": ["meal_name", "items", "notes"],
+            "properties": [
+                "meal_name": ["type": "string", "description": "Short name for the whole meal"],
+                "items": ["type": "array", "items": item] as [String: Any],
+                "notes": ["type": "string", "description": "Assumptions made, in one or two sentences"],
+            ] as [String: Any],
+        ]
+    }
+
+    /// JPEG base64 for one picked photo, downscaled so its longest edge is at most `maxEdge`.
+    static func encode(_ image: UIImage) -> String? {
+        let size = image.size
+        let scale = min(1, maxEdge / max(size.width, size.height, 1))
+        let target = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.jpegData(compressionQuality: 0.8)?.base64EncodedString()
+    }
+
+    static func estimate(apiKey: String, model: TBAIModel, images: [String], description: String?) async throws -> TBMealEstimate {
+        let desc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDesc = !(desc ?? "").isEmpty
+        guard !images.isEmpty || hasDesc else { throw TBEstimateError(message: "Add a photo or a description first.") }
+        let photos = images.count > 1 ? "these \(images.count) photos of the same meal" : "this meal"
+        let ask: String
+        if !images.isEmpty && hasDesc { ask = "Estimate the nutrition for \(photos). My description of it:\n\(desc!)" }
+        else if !images.isEmpty { ask = "Estimate the nutrition for \(photos)." }
+        else { ask = "There's no photo. Estimate the nutrition from my description:\n\(desc!)" }
+
+        var content: [[String: Any]] = images.map { b64 -> [String: Any] in
+            ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": b64]]
+        }
+        content.append(["type": "text", "text": ask])
+
+        let body: [String: Any] = [
+            "model": model.rawValue,
+            "max_tokens": 4096,
+            "system": system,
+            "tools": [["name": toolName,
+                       "description": "Record the itemised nutrition estimate for the meal.",
+                       "input_schema": mealSchema] as [String: Any]],
+            "tool_choice": ["type": "tool", "name": toolName],
+            "messages": [["role": "user", "content": content] as [String: Any]],
+        ]
+
+        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 120
+        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let reply: (Data, URLResponse)
+        do {
+            reply = try await URLSession.shared.data(for: req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw TBEstimateError(message: "Couldn't reach Anthropic. Check your internet connection.")
+        }
+
+        let (data, response) = reply
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard status == 200 else {
+            let apiMessage = ((json?["error"] as? [String: Any])?["message"] as? String) ?? ""
+            switch status {
+            case 401: throw TBEstimateError(message: "Your API key was rejected. Check it in Food → AI settings.")
+            case 403: throw TBEstimateError(message: "This API key doesn't have access to \(model.label). Try another model in AI settings.")
+            case 404: throw TBEstimateError(message: "\(model.label) wasn't found for this key. Try another model in AI settings.")
+            case 429: throw TBEstimateError(message: "Too many requests right now. Wait a minute and try again.")
+            case 400: throw TBEstimateError(message: "The request was rejected (\(apiMessage)). If your account has no credit, add some in the Anthropic console.")
+            case 500...599: throw TBEstimateError(message: "Anthropic's servers had a problem. Try again shortly.")
+            default: throw TBEstimateError(message: "Anthropic returned an error (\(status)) \(apiMessage)")
+            }
+        }
+
+        if (json?["stop_reason"] as? String) == "refusal" {
+            throw TBEstimateError(message: "Claude couldn't do this one. Try other photos or rewording your description.")
+        }
+        let blocks = json?["content"] as? [[String: Any]] ?? []
+        guard let input = blocks.first(where: { ($0["type"] as? String) == "tool_use" })?["input"] as? [String: Any] else {
+            throw TBEstimateError(message: "Couldn't read Claude's answer. Try again.")
+        }
+        return parseMeal(input)
+    }
+
+    private static func number(_ v: Any?) -> Double {
+        if let d = v as? Double { return d }
+        if let n = v as? NSNumber { return n.doubleValue }
+        if let s = v as? String { return Double(s) ?? 0 }
+        return 0
+    }
+
+    private static func parseMeal(_ o: [String: Any]) -> TBMealEstimate {
+        let raw = o["items"] as? [[String: Any]] ?? []
+        let items = raw.map { x in
+            TBItemEstimate(name: x["name"] as? String ?? "Item", portion: x["portion"] as? String ?? "",
+                           grams: number(x["grams"]), kcal: number(x["kcal"]), protein: number(x["protein_g"]),
+                           carbs: number(x["carbs_g"]), fat: number(x["fat_g"]), sugar: number(x["sugar_g"]),
+                           note: x["note"] as? String ?? "")
+        }
+        let name = (o["meal_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Photo meal"
+        return TBMealEstimate(mealName: name, items: items, notes: o["notes"] as? String ?? "")
+    }
+}
+
+// MARK: - Screens
+
+/// Photo and/or description in, itemised estimate out; pick which items to log.
+struct TBAIEstimateView: View {
+    var day: Date
+    @Environment(TBCalorieStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var picks: [PhotosPickerItem] = []
+    @State private var images: [UIImage] = []
+    @State private var description = ""
+    @State private var running = false
+    @State private var task: Task<Void, Never>?
+    @State private var result: TBMealEstimate?
+    @State private var included: Set<UUID> = []
+    @State private var error: String?
+    @State private var showSettings = false
+
+    private var hasKey: Bool { TBAPIKeyStore.get() != nil }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !hasKey {
+                    Section {
+                        Text("Add your Anthropic API key first. It stays on this iPhone, in the Keychain.")
+                            .font(.footnote).foregroundColor(.tbMuted)
+                        Button("Open AI settings") { showSettings = true }
+                    }
+                    .listRowBackground(Color.tbCard)
+                }
+
+                Section {
+                    PhotosPicker(selection: $picks, maxSelectionCount: 4, matching: .images) {
+                        Label(images.isEmpty ? "Choose meal photos" : "Change photos", systemImage: "photo.on.rectangle")
+                    }
+                    if !images.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(Array(images.enumerated()), id: \.offset) { _, img in
+                                    Image(uiImage: img).resizable().scaledToFill()
+                                        .frame(width: 84, height: 84).clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
+                        }
+                    }
+                    TextField("Describe it (optional), e.g. chicken rice, extra chicken, less rice",
+                              text: $description, axis: .vertical)
+                        .lineLimit(2...5)
+                } header: { Text("Meal") } footer: {
+                    Text("Up to 4 photos of the same meal. Using \(TBAISettings.model.label).")
+                }
+                .listRowBackground(Color.tbCard)
+
+                Section {
+                    Button {
+                        run()
+                    } label: {
+                        HStack {
+                            if running { ProgressView().padding(.trailing, 6) }
+                            Text(running ? "Estimating…" : (result == nil ? "Estimate" : "Estimate again")).font(.headline)
+                        }
+                    }
+                    .disabled(running || !hasKey || (images.isEmpty && description.trimmingCharacters(in: .whitespaces).isEmpty))
+                    if running {
+                        Button("Cancel", role: .cancel) { task?.cancel(); running = false }
+                    }
+                }
+                .listRowBackground(Color.tbCard)
+
+                if let error {
+                    Text(error).foregroundColor(.tbLossRed).listRowBackground(Color.clear)
+                }
+
+                if let result {
+                    Section {
+                        if result.items.isEmpty {
+                            Text("No food found.").foregroundColor(.tbMuted)
+                        }
+                        ForEach(result.items) { item in
+                            Button { toggle(item.id) } label: { itemRow(item) }
+                                .buttonStyle(.plain)
+                        }
+                    } header: { Text(result.mealName) } footer: {
+                        if !result.notes.isEmpty { Text(result.notes) }
+                    }
+                    .listRowBackground(Color.tbCard)
+
+                    if !result.items.isEmpty {
+                        Section {
+                            let chosen = result.items.filter { included.contains($0.id) }
+                            Text("\(tbFmt0(chosen.reduce(0) { $0 + $1.kcal })) kcal")
+                                .font(.system(size: 30, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
+                            TBMacroPanel(protein: chosen.reduce(0) { $0 + $1.protein }, carbs: chosen.reduce(0) { $0 + $1.carbs },
+                                         fat: chosen.reduce(0) { $0 + $1.fat }, sugar: chosen.reduce(0) { $0 + $1.sugar })
+                        } header: { Text("Selected") }
+                        .listRowBackground(Color.tbCard)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.tbBg)
+            .navigationTitle("AI estimate")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { task?.cancel(); dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add to log") { addToLog() }
+                        .disabled(result == nil || included.isEmpty)
+                }
+            }
+            .sheet(isPresented: $showSettings) { TBAISettingsView() }
+            .onChange(of: picks) { _, newPicks in loadPhotos(newPicks) }
+        }
+    }
+
+    private func itemRow(_ item: TBItemEstimate) -> some View {
+        HStack(alignment: .top) {
+            Image(systemName: included.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                .foregroundColor(included.contains(item.id) ? .tbGold : .tbMuted)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.name).foregroundColor(.tbText)
+                tbMacroText(item.portion, item.protein, item.carbs, item.fat, item.sugar).font(.caption).monospacedDigit()
+                if !item.note.isEmpty { Text(item.note).font(.caption2).foregroundColor(.tbMuted) }
+            }
+            Spacer()
+            Text("\(tbFmt0(item.kcal)) kcal").monospacedDigit().foregroundColor(.tbGold)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func toggle(_ id: UUID) {
+        if included.contains(id) { included.remove(id) } else { included.insert(id) }
+    }
+
+    private func loadPhotos(_ items: [PhotosPickerItem]) {
+        Task { @MainActor in
+            var loaded: [UIImage] = []
+            for item in items {
+                if let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) {
+                    loaded.append(img)
+                }
+            }
+            images = loaded
+        }
+    }
+
+    private func run() {
+        guard let key = TBAPIKeyStore.get() else { showSettings = true; return }
+        error = nil
+        running = true
+        let shots = images
+        let desc = description
+        let model = TBAISettings.model
+        task = Task { @MainActor in
+            do {
+                let encoded = shots.compactMap { TBPhotoEstimator.encode($0) }
+                let meal = try await TBPhotoEstimator.estimate(apiKey: key, model: model, images: encoded, description: desc)
+                guard !Task.isCancelled else { return }
+                result = meal
+                included = Set(meal.items.map(\.id))
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+            running = false
+        }
+    }
+
+    private func addToLog() {
+        guard let result else { return }
+        for item in result.items where included.contains(item.id) {
+            store.add(TBLogEntry(name: item.name, amount: item.portion.isEmpty ? "AI estimate" : item.portion,
+                                 kcal: item.kcal, protein: item.protein, carbs: item.carbs, fat: item.fat, sugar: item.sugar),
+                      on: day)
+        }
+        dismiss()
+    }
+}
+
+/// API key and model choice for AI estimates.
+struct TBAISettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var key = ""
+    @State private var saved = TBAPIKeyStore.get() != nil
+    @State private var model = TBAISettings.model
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if saved {
+                        HStack {
+                            Label("API key saved", systemImage: "checkmark.seal.fill").foregroundColor(.tbProteinC)
+                            Spacer()
+                            Button("Remove", role: .destructive) { TBAPIKeyStore.clear(); saved = false }
+                        }
+                    }
+                    SecureField(saved ? "Replace with a new key" : "sk-ant-…", text: $key)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: { Text("Anthropic API key") } footer: {
+                    Text("Create one at console.anthropic.com. It's stored in this iPhone's Keychain and only sent to Anthropic with your estimates. Each estimate is billed to your Anthropic account.")
+                }
+                .listRowBackground(Color.tbCard)
+
+                Section {
+                    Picker("Model", selection: $model) {
+                        ForEach(TBAIModel.allCases) { m in
+                            VStack(alignment: .leading) {
+                                Text(m.label)
+                                Text(m.blurb).font(.caption).foregroundColor(.tbMuted)
+                            }
+                            .tag(m)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } header: { Text("Model") }
+                .listRowBackground(Color.tbCard)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.tbBg)
+            .navigationTitle("AI settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !k.isEmpty { saved = TBAPIKeyStore.set(k) }
+                        TBAISettings.model = model
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}

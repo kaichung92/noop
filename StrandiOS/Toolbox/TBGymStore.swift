@@ -1,0 +1,534 @@
+import Foundation
+import Observation
+
+/// What a cardio exercise can record besides how long it took.
+enum TBCardioField: String, Codable, CaseIterable, Identifiable {
+    case km, incline, speed, steps, level
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .km: return "Distance"
+        case .incline: return "Incline"
+        case .speed: return "Speed"
+        case .steps: return "Steps"
+        case .level: return "Level"
+        }
+    }
+
+    var unit: String {
+        switch self {
+        case .km: return "km"
+        case .incline: return "%"
+        case .speed: return "km/h"
+        case .steps, .level: return ""
+        }
+    }
+}
+
+/// An exercise you can log. Progression uses a rep range: hit `repHigh` on every set and the next
+/// session suggests adding `increment` kg; otherwise it suggests one more rep.
+struct TBExerciseDef: Codable, Hashable, Identifiable {
+    var name: String
+    var muscle: String
+    var repLow: Int
+    var repHigh: Int
+    var increment: Double
+    var custom = false
+    /// For cardio: the details it records besides duration. Nil for weights.
+    var cardio: [TBCardioField]? = nil
+
+    var id: String { name }
+    var isCardio: Bool { cardio != nil }
+
+    enum CodingKeys: String, CodingKey {
+        case name, muscle, cardio, increment
+        case repLow = "rep_low", repHigh = "rep_high"
+    }
+
+    init(name: String, muscle: String, repLow: Int, repHigh: Int, increment: Double, custom: Bool = false, cardio: [TBCardioField]? = nil) {
+        self.name = name; self.muscle = muscle; self.repLow = repLow; self.repHigh = repHigh
+        self.increment = increment; self.custom = custom; self.cardio = cardio
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        muscle = try c.decodeIfPresent(String.self, forKey: .muscle) ?? "Other"
+        repLow = try c.decodeIfPresent(Int.self, forKey: .repLow) ?? 8
+        repHigh = try c.decodeIfPresent(Int.self, forKey: .repHigh) ?? 12
+        increment = try c.decodeIfPresent(Double.self, forKey: .increment) ?? 2.5
+        // Unknown field keys (from a newer Android build) are skipped rather than failing the file.
+        cardio = (try? c.decodeIfPresent([String].self, forKey: .cardio))?.map { $0.compactMap(TBCardioField.init(rawValue:)) }
+        custom = true
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(muscle, forKey: .muscle)
+        try c.encode(repLow, forKey: .repLow)
+        try c.encode(repHigh, forKey: .repHigh)
+        try c.encode(increment, forKey: .increment)
+        try c.encodeIfPresent(cardio?.map(\.rawValue), forKey: .cardio)
+    }
+}
+
+/// One set: stored as `[weight, reps]`, the same shape as the Android Toolbox's gym.json.
+struct TBGymSet: Codable, Hashable {
+    var weight: Double
+    var reps: Int
+
+    /// Estimated one-rep max (Epley formula).
+    var e1rm: Double { reps <= 1 ? weight : weight * (1 + Double(reps) / 30) }
+
+    init(weight: Double, reps: Int) { self.weight = weight; self.reps = reps }
+
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        weight = try c.decode(Double.self)
+        reps = Int(try c.decode(Double.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.unkeyedContainer()
+        try c.encode(weight)
+        try c.encode(reps)
+    }
+}
+
+/// One cardio session (or part of one): how long, plus the details its exercise records.
+struct TBCardioBout: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var minutes: Double
+    var values: [TBCardioField: Double] = [:]
+    /// Average heart rate and calories, e.g. from a watch. Both optional.
+    var hr: Int? = nil
+    var kcal: Double? = nil
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    init(minutes: Double, values: [TBCardioField: Double] = [:], hr: Int? = nil, kcal: Double? = nil) {
+        self.minutes = minutes; self.values = values; self.hr = hr; self.kcal = kcal
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        minutes = try c.decodeIfPresent(Double.self, forKey: Key(stringValue: "min")) ?? 0
+        var v: [TBCardioField: Double] = [:]
+        for f in TBCardioField.allCases {
+            if let x = try c.decodeIfPresent(Double.self, forKey: Key(stringValue: f.rawValue)) { v[f] = x }
+        }
+        values = v
+        hr = (try c.decodeIfPresent(Double.self, forKey: Key(stringValue: "hr"))).map { Int($0) }
+        kcal = try c.decodeIfPresent(Double.self, forKey: Key(stringValue: "kcal"))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(minutes, forKey: Key(stringValue: "min"))
+        for (f, x) in values { try c.encode(x, forKey: Key(stringValue: f.rawValue)) }
+        try c.encodeIfPresent(hr, forKey: Key(stringValue: "hr"))
+        try c.encodeIfPresent(kcal, forKey: Key(stringValue: "kcal"))
+    }
+}
+
+/// One exercise in a day's workout.
+struct TBExerciseLog: Codable, Hashable, Identifiable {
+    var name: String
+    var sets: [TBGymSet] = []
+    var cardio: [TBCardioBout] = []
+    /// From a workout plan: sets to do (weights) or minutes (cardio).
+    var target: Int? = nil
+    /// A plan's own rep range, when it differs from the exercise's usual one.
+    var repLow: Int? = nil
+    var repHigh: Int? = nil
+    /// A plan's note for this exercise, e.g. "Rest 90 s".
+    var note: String? = nil
+
+    var id: String { name }
+    var hasData: Bool { !sets.isEmpty || !cardio.isEmpty }
+
+    enum CodingKeys: String, CodingKey {
+        case name, sets, cardio, target, note
+        case repLow = "rep_low", repHigh = "rep_high"
+    }
+
+    init(name: String, sets: [TBGymSet] = [], cardio: [TBCardioBout] = [], target: Int? = nil,
+         repLow: Int? = nil, repHigh: Int? = nil, note: String? = nil) {
+        self.name = name; self.sets = sets; self.cardio = cardio; self.target = target
+        self.repLow = repLow; self.repHigh = repHigh; self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        sets = try c.decodeIfPresent([TBGymSet].self, forKey: .sets) ?? []
+        cardio = try c.decodeIfPresent([TBCardioBout].self, forKey: .cardio) ?? []
+        target = try c.decodeIfPresent(Int.self, forKey: .target)
+        repLow = try c.decodeIfPresent(Int.self, forKey: .repLow)
+        repHigh = try c.decodeIfPresent(Int.self, forKey: .repHigh)
+        note = (try c.decodeIfPresent(String.self, forKey: .note)).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(sets, forKey: .sets)
+        if !cardio.isEmpty { try c.encode(cardio, forKey: .cardio) }
+        try c.encodeIfPresent(target, forKey: .target)
+        try c.encodeIfPresent(repLow, forKey: .repLow)
+        try c.encodeIfPresent(repHigh, forKey: .repHigh)
+        try c.encodeIfPresent(note, forKey: .note)
+    }
+}
+
+/// One past session of an exercise.
+struct TBSession: Hashable {
+    var date: String
+    var sets: [TBGymSet]
+
+    var bestE1rm: Double { sets.map(\.e1rm).max() ?? 0 }
+    var topSet: TBGymSet? { sets.max { ($0.weight, $0.reps) < ($1.weight, $1.reps) } }
+    var volume: Double { sets.reduce(0) { $0 + $1.weight * Double($1.reps) } }
+}
+
+// MARK: - Plans
+
+struct TBPlanItem: Hashable {
+    var name: String
+    var target: Int
+}
+
+struct TBPlanDay: Hashable {
+    var name: String
+    var items: [TBPlanItem]
+}
+
+struct TBWorkoutPlan: Hashable, Identifiable {
+    var id: String
+    var title: String
+    var schedule: String
+    var level: String
+    var blurb: String
+    var days: [TBPlanDay]
+}
+
+enum TBWorkoutPlans {
+    private static func day(_ name: String, _ items: (String, Int)...) -> TBPlanDay {
+        TBPlanDay(name: name, items: items.map { TBPlanItem(name: $0.0, target: $0.1) })
+    }
+
+    static let builtIn: [TBWorkoutPlan] = [
+        TBWorkoutPlan(id: "full_body", title: "Full body A/B", schedule: "3 days a week, alternate A and B", level: "Beginner",
+                      blurb: "Every muscle three times a week with a few big lifts. The best start if you're new or coming back.",
+                      days: [
+                        day("Full body A", ("Squat", 3), ("Bench press", 3), ("Barbell row", 3), ("Overhead press", 2), ("Cable crunch", 2)),
+                        day("Full body B", ("Romanian deadlift", 3), ("Lat pulldown", 3), ("Incline dumbbell press", 3), ("Lunge", 2),
+                            ("Bicep curl", 2), ("Tricep pushdown", 2)),
+                      ]),
+        TBWorkoutPlan(id: "upper_lower", title: "Upper / Lower", schedule: "4 days a week", level: "Intermediate",
+                      blurb: "Each muscle twice a week with more volume than full body. A solid plan for building muscle.",
+                      days: [
+                        day("Upper A", ("Bench press", 4), ("Barbell row", 4), ("Overhead press", 3), ("Lat pulldown", 3),
+                            ("Bicep curl", 2), ("Tricep pushdown", 2)),
+                        day("Lower A", ("Squat", 4), ("Romanian deadlift", 3), ("Leg press", 3), ("Leg curl", 3), ("Calf raise", 3)),
+                        day("Upper B", ("Incline dumbbell press", 3), ("Seated cable row", 3), ("Dumbbell shoulder press", 3),
+                            ("Pull-up (added weight)", 3), ("Lateral raise", 3), ("Hammer curl", 2), ("Overhead tricep extension", 2)),
+                        day("Lower B", ("Deadlift", 3), ("Hip thrust", 3), ("Lunge", 3), ("Leg extension", 3), ("Calf raise", 3), ("Cable crunch", 3)),
+                      ]),
+        TBWorkoutPlan(id: "ppl", title: "Push / Pull / Legs", schedule: "3 days a week, or 6 for more volume", level: "Intermediate",
+                      blurb: "Chest, shoulders and triceps; then back and biceps; then legs.",
+                      days: [
+                        day("Push", ("Bench press", 4), ("Overhead press", 3), ("Incline dumbbell press", 3), ("Lateral raise", 3),
+                            ("Tricep pushdown", 3), ("Overhead tricep extension", 2)),
+                        day("Pull", ("Barbell row", 4), ("Pull-up (added weight)", 3), ("Lat pulldown", 3), ("Face pull", 3),
+                            ("Bicep curl", 3), ("Hammer curl", 2)),
+                        day("Legs", ("Squat", 4), ("Romanian deadlift", 3), ("Leg press", 3), ("Leg curl", 3), ("Leg extension", 2), ("Calf raise", 3)),
+                      ]),
+        TBWorkoutPlan(id: "fat_loss", title: "Fat loss: lifting + incline walks", schedule: "3 lifting days + 2 walking days", level: "Any level",
+                      blurb: "Heavy lifting keeps your muscle while you're in a deficit; incline walks burn extra without wrecking recovery.",
+                      days: [
+                        day("Lift A", ("Squat", 3), ("Bench press", 3), ("Lat pulldown", 3), ("Dumbbell shoulder press", 2), ("Incline walk (treadmill)", 20)),
+                        day("Incline walk", ("Incline walk (treadmill)", 40)),
+                        day("Lift B", ("Romanian deadlift", 3), ("Incline dumbbell press", 3), ("Seated cable row", 3), ("Lunge", 2), ("Incline walk (treadmill)", 20)),
+                        day("Outdoor walk", ("Walk (outdoor)", 45)),
+                      ]),
+    ]
+}
+
+// MARK: - Store
+
+/// Exercises, workouts and plan progress. Saved as JSON in Application Support, in the same shape as
+/// the Android Toolbox's gym.json, so that file can be imported as-is.
+@Observable
+final class TBGymStore {
+
+    static let shared = TBGymStore()
+
+    static let muscles = ["Chest", "Back", "Legs", "Shoulders", "Arms", "Core", "Cardio", "Other"]
+
+    static let defaults: [TBExerciseDef] = [
+        .init(name: "Bench press", muscle: "Chest", repLow: 6, repHigh: 10, increment: 2.5),
+        .init(name: "Incline dumbbell press", muscle: "Chest", repLow: 8, repHigh: 12, increment: 2.0),
+        .init(name: "Chest fly (cable)", muscle: "Chest", repLow: 10, repHigh: 15, increment: 2.5),
+        .init(name: "Squat", muscle: "Legs", repLow: 5, repHigh: 8, increment: 2.5),
+        .init(name: "Deadlift", muscle: "Back", repLow: 3, repHigh: 6, increment: 5.0),
+        .init(name: "Romanian deadlift", muscle: "Legs", repLow: 6, repHigh: 10, increment: 2.5),
+        .init(name: "Leg press", muscle: "Legs", repLow: 8, repHigh: 12, increment: 5.0),
+        .init(name: "Lunge", muscle: "Legs", repLow: 8, repHigh: 12, increment: 2.0),
+        .init(name: "Leg curl", muscle: "Legs", repLow: 10, repHigh: 15, increment: 2.5),
+        .init(name: "Leg extension", muscle: "Legs", repLow: 10, repHigh: 15, increment: 2.5),
+        .init(name: "Calf raise", muscle: "Legs", repLow: 10, repHigh: 15, increment: 2.5),
+        .init(name: "Barbell row", muscle: "Back", repLow: 6, repHigh: 10, increment: 2.5),
+        .init(name: "Lat pulldown", muscle: "Back", repLow: 8, repHigh: 12, increment: 2.5),
+        .init(name: "Seated cable row", muscle: "Back", repLow: 8, repHigh: 12, increment: 2.5),
+        .init(name: "Pull-up (added weight)", muscle: "Back", repLow: 5, repHigh: 10, increment: 2.5),
+        .init(name: "Overhead press", muscle: "Shoulders", repLow: 6, repHigh: 10, increment: 2.5),
+        .init(name: "Dumbbell shoulder press", muscle: "Shoulders", repLow: 8, repHigh: 12, increment: 2.0),
+        .init(name: "Lateral raise", muscle: "Shoulders", repLow: 12, repHigh: 15, increment: 1.0),
+        .init(name: "Bicep curl", muscle: "Arms", repLow: 8, repHigh: 12, increment: 1.0),
+        .init(name: "Hammer curl", muscle: "Arms", repLow: 8, repHigh: 12, increment: 1.0),
+        .init(name: "Tricep pushdown", muscle: "Arms", repLow: 10, repHigh: 15, increment: 2.5),
+        .init(name: "Overhead tricep extension", muscle: "Arms", repLow: 10, repHigh: 15, increment: 2.5),
+        .init(name: "Cable crunch", muscle: "Core", repLow: 10, repHigh: 15, increment: 2.5),
+        .init(name: "Face pull", muscle: "Shoulders", repLow: 12, repHigh: 15, increment: 2.5),
+        .init(name: "Hip thrust", muscle: "Legs", repLow: 8, repHigh: 12, increment: 5.0),
+        cardio("Walk (outdoor)", .km, .steps),
+        cardio("Incline walk (treadmill)", .incline, .speed, .km),
+        cardio("Run (outdoor)", .km),
+        cardio("Treadmill run", .speed, .incline, .km),
+        cardio("Cycling (outdoor)", .km),
+        cardio("Stationary bike", .level, .km),
+        cardio("Elliptical", .level),
+        cardio("Stair climber", .level),
+        cardio("Rowing machine", .km),
+        cardio("Swimming", .km),
+    ]
+
+    private static func cardio(_ name: String, _ fields: TBCardioField...) -> TBExerciseDef {
+        TBExerciseDef(name: name, muscle: "Cardio", repLow: 0, repHigh: 0, increment: 0, cardio: fields)
+    }
+
+    var customExercises: [TBExerciseDef] = [] { didSet { save() } }
+    var workouts: [String: [TBExerciseLog]] = [:] { didSet { save() } }
+    var activePlanID: String? = nil { didSet { save() } }
+    var planLastDay: Int = -1 { didSet { save() } }
+
+    @ObservationIgnored private var loading = false
+
+    private struct Snapshot: Codable {
+        var exercises: [TBExerciseDef]?
+        var workouts: [String: [TBExerciseLog]]?
+        var activePlanID: String?
+        var planLastDay: Int?
+    }
+
+    private static var fileURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("toolbox-gym.json")
+    }
+
+    init() { load() }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: Self.fileURL) else { return }
+        apply(data, merge: false)
+    }
+
+    @discardableResult
+    private func apply(_ data: Data, merge: Bool) -> Bool {
+        guard let s = try? JSONDecoder().decode(Snapshot.self, from: data) else { return false }
+        loading = true
+        defer { loading = false }
+        if merge {
+            for e in s.exercises ?? [] where !allExercises.contains(where: { $0.name == e.name }) { customExercises.append(e) }
+            for (day, logs) in s.workouts ?? [:] where workouts[day] == nil { workouts[day] = logs }
+        } else {
+            customExercises = s.exercises ?? []
+            workouts = s.workouts ?? [:]
+            activePlanID = s.activePlanID
+            planLastDay = s.planLastDay ?? -1
+        }
+        return true
+    }
+
+    private func save() {
+        guard !loading else { return }
+        let s = Snapshot(exercises: customExercises, workouts: workouts, activePlanID: activePlanID, planLastDay: planLastDay)
+        if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.fileURL, options: .atomic) }
+    }
+
+    /// Merges a gym.json exported from the Android Toolbox: new exercises and days are added,
+    /// days already logged here are kept as they are. Returns false if the file couldn't be read.
+    func importAndroid(_ data: Data) -> Bool {
+        let ok = apply(data, merge: true)
+        if ok { save() }
+        return ok
+    }
+
+    // ── Exercises ──
+
+    var allExercises: [TBExerciseDef] { Self.defaults + customExercises }
+
+    func exercise(_ name: String) -> TBExerciseDef {
+        allExercises.first { $0.name == name } ?? TBExerciseDef(name: name, muscle: "Other", repLow: 8, repHigh: 12, increment: 2.5, custom: true)
+    }
+
+    func addExercise(_ def: TBExerciseDef) {
+        var d = def
+        d.custom = true
+        customExercises.removeAll { $0.name == d.name }
+        customExercises.append(d)
+    }
+
+    func deleteExercise(_ name: String) { customExercises.removeAll { $0.name == name } }
+
+    // ── Workouts ──
+
+    static let dayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    static func key(_ day: Date) -> String { dayFormat.string(from: day) }
+
+    func workout(_ day: Date) -> [TBExerciseLog] { workouts[Self.key(day)] ?? [] }
+
+    func setWorkout(_ logs: [TBExerciseLog], on day: Date) {
+        workouts[Self.key(day)] = logs.isEmpty ? nil : logs
+    }
+
+    func update(_ log: TBExerciseLog, on day: Date) {
+        var logs = workout(day)
+        if let i = logs.firstIndex(where: { $0.name == log.name }) { logs[i] = log } else { logs.append(log) }
+        setWorkout(logs, on: day)
+    }
+
+    func addToWorkout(_ name: String, target: Int? = nil, on day: Date) {
+        var logs = workout(day)
+        guard !logs.contains(where: { $0.name == name }) else { return }
+        logs.append(TBExerciseLog(name: name, target: target))
+        setWorkout(logs, on: day)
+    }
+
+    func remove(_ name: String, on day: Date) {
+        setWorkout(workout(day).filter { $0.name != name }, on: day)
+    }
+
+    /// Every session of `name` with at least one set, oldest first.
+    func history(_ name: String) -> [TBSession] {
+        workouts.keys.sorted().compactMap { date in
+            guard let log = workouts[date]?.first(where: { $0.name == name }), !log.sets.isEmpty else { return nil }
+            return TBSession(date: date, sets: log.sets)
+        }
+    }
+
+    /// Every day `name` (a cardio exercise) was logged, oldest first.
+    func cardioHistory(_ name: String) -> [(String, [TBCardioBout])] {
+        workouts.keys.sorted().compactMap { date in
+            guard let log = workouts[date]?.first(where: { $0.name == name }), !log.cardio.isEmpty else { return nil }
+            return (date, log.cardio)
+        }
+    }
+
+    /// The most recent session of `name` before `day`.
+    func lastSession(_ name: String, before day: Date) -> TBSession? {
+        let k = Self.key(day)
+        return history(name).last { $0.date < k }
+    }
+
+    /// Days with anything logged, newest first.
+    var trainedDays: [String] {
+        workouts.filter { $0.value.contains(where: \.hasData) }.keys.sorted(by: >)
+    }
+
+    // ── Plans ──
+
+    var activePlan: TBWorkoutPlan? { TBWorkoutPlans.builtIn.first { $0.id == activePlanID } }
+
+    /// The day of the active plan to do next.
+    var nextPlanDay: Int {
+        guard let plan = activePlan, !plan.days.isEmpty else { return 0 }
+        return (planLastDay + 1) % plan.days.count
+    }
+
+    func startPlan(_ plan: TBWorkoutPlan?) {
+        activePlanID = plan?.id
+        planLastDay = -1
+    }
+
+    /// Adds a plan day's exercises to `day`'s workout, with their targets, and moves the plan on.
+    func startPlanDay(_ index: Int, on day: Date) {
+        guard let plan = activePlan, plan.days.indices.contains(index) else { return }
+        var logs = workout(day)
+        for item in plan.days[index].items {
+            if let i = logs.firstIndex(where: { $0.name == item.name }) { logs[i].target = item.target }
+            else { logs.append(TBExerciseLog(name: item.name, target: item.target)) }
+        }
+        setWorkout(logs, on: day)
+        planLastDay = index
+    }
+
+    // ── Progression ──
+
+    /// What to aim for next time, based on the last session (double progression).
+    static func suggestion(_ def: TBExerciseDef, last: TBSession?) -> String {
+        guard let last else { return "First time: pick a weight you can do for \(def.repLow)–\(def.repHigh) reps." }
+        guard let top = last.topSet else { return "" }
+        let working = last.sets.filter { $0.weight == top.weight }
+        if working.allSatisfy({ $0.reps >= def.repHigh }) {
+            return "Hit \(def.repHigh)+ reps on every set: go up to \(kg(top.weight + def.increment)) and aim for \(def.repLow)."
+        }
+        return "Stay at \(kg(top.weight)) and add a rep: aim for \(def.repHigh) on every set."
+    }
+
+    /// Starting values for the first set today: the suggested next step after `last`.
+    static func nextSet(_ def: TBExerciseDef, last: TBSession?) -> TBGymSet? {
+        guard let last, let top = last.topSet else { return nil }
+        let working = last.sets.filter { $0.weight == top.weight }
+        if working.allSatisfy({ $0.reps >= def.repHigh }) { return TBGymSet(weight: top.weight + def.increment, reps: def.repLow) }
+        return TBGymSet(weight: top.weight, reps: min((working.map(\.reps).min() ?? 0) + 1, def.repHigh))
+    }
+
+    static func kg(_ v: Double) -> String { tbNum(v) + " kg" }
+
+    static func setsText(_ sets: [TBGymSet]) -> String {
+        guard let first = sets.first else { return "no sets" }
+        if sets.allSatisfy({ $0.weight == first.weight }) {
+            return "\(kg(first.weight)) × \(sets.map { String($0.reps) }.joined(separator: ", "))"
+        }
+        return sets.map { "\(kg($0.weight)) × \($0.reps)" }.joined(separator: ", ")
+    }
+
+    static func minutesText(_ m: Double) -> String {
+        let total = Int(m.rounded())
+        if total >= 60 { return "\(total / 60) h" + (total % 60 > 0 ? " \(total % 60) min" : "") }
+        return "\(total) min"
+    }
+
+    static func fieldText(_ f: TBCardioField, _ v: Double) -> String {
+        switch f {
+        case .km: return "\(tbNum((v * 100).rounded() / 100)) km"
+        case .incline: return "\(tbNum(v))% incline"
+        case .speed: return "\(tbNum(v)) km/h"
+        case .steps: return "\(tbFmt0(v)) steps"
+        case .level: return "level \(tbNum(v))"
+        }
+    }
+
+    /// "30 min · 12% incline · 5 km/h · 2.5 km"
+    static func boutText(_ b: TBCardioBout) -> String {
+        ([minutesText(b.minutes)] + TBCardioField.allCases.compactMap { f in b.values[f].map { fieldText(f, $0) } })
+            .joined(separator: " · ")
+    }
+}

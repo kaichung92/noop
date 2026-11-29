@@ -472,6 +472,10 @@ struct RootTabView: View {
                     MoreRow("Compare", "rectangle.split.2x1.fill", .compare)
                 }
                 moreSection("Body") {
+                    // Toolbox (fork): gym, food and weight trackers ported from the Android Toolbox app.
+                    MoreRow("Gym tracker", "dumbbell", .toolboxGym)
+                    MoreRow("Food & calories", "fork.knife", .toolboxFood)
+                    MoreRow("Weight & body fat", "scalemass.fill", .toolboxBody)
                     MoreRow("Live", "waveform.path.ecg", .live)
                     MoreRow("Workouts", "figure.run", .workouts)
                     MoreRow("Lift Log", "dumbbell.fill", .liftLog)
@@ -601,6 +605,7 @@ private enum MoreDestination: Hashable {
     case live, workouts, liftLog, health, labBook, stress, breathe, intervals, rhythm
     case fusedRecord, appleHealth, miBand, dataSources, backupSync, shortcutsExport, noopLimitations
     case alarms, automations, testCentre, siriShortcuts, powerSaving, settings
+    case toolboxGym, toolboxFood, toolboxBody
 
     @ViewBuilder var destination: some View {
         switch self {
@@ -632,6 +637,9 @@ private enum MoreDestination: Hashable {
         case .siriShortcuts:   SiriShortcutsSettingsView()
         case .powerSaving:     PowerSavingView()
         case .settings:        SettingsView()
+        case .toolboxGym:      TBToolboxScreenHost(screen: .gym)
+        case .toolboxFood:     TBToolboxScreenHost(screen: .food)
+        case .toolboxBody:     TBToolboxScreenHost(screen: .body)
         }
     }
 }
