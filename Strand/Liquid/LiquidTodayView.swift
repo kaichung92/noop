@@ -369,7 +369,12 @@ struct LiquidTodayView: View {
                         case .hero:
                             heroCard
                             if chargeLegacyRRGap { ChargeLegacyRRGapNote() }
-                        case .liveSession: if liveSessionsBeta { liveSessionStartRow }
+                        case .liveSession:
+                            if liveSessionsBeta { liveSessionStartRow }
+                            #if os(iOS)
+                            // Toolbox (fork): Food / Gym / Body shortcuts under the hero, today only.
+                            if selectedDayOffset == 0 { TBTodayShortcuts(surfaceOpacity: cardOpacity) }
+                            #endif
                         case .synthesis: synthesisSection
                         case .keyMetrics: keyMetricsSection
                         case .workouts: lastWorkoutsSection
