@@ -54,7 +54,7 @@ struct TBFoodView: View {
                 Button { sheet = .quickAdd } label: { Label("Quick add", systemImage: "bolt.fill") }
                 Button { sheet = .newRecipe } label: { Label("New recipe", systemImage: "list.bullet.rectangle") }
             } footer: {
-                Text("Values are approximate, from standard nutrition tables and HPB figures for hawker food. Hawker dishes list calories only, as protein varies too much between stalls. AI estimates use your own Anthropic API key and send the photo to Anthropic.")
+                Text("Values are approximate, from standard nutrition tables and HPB figures for hawker food. Hawker dishes list calories only, as protein varies too much between stalls. AI estimates use your own Anthropic API key and send the photo to Anthropic. Daily totals also feed NOOP's Nutrition metrics (Calories In, Protein, Carbs, Fat) in Explore and Trends.")
             }
             .listRowBackground(Color.tbCard)
         }
@@ -83,6 +83,7 @@ struct TBFoodView: View {
             }
             .environment(store)
         }
+        .onAppear { store.syncAllToNOOPOnce() }
         .confirmationDialog("Clear this day's log?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { store.clear(day) }
         }

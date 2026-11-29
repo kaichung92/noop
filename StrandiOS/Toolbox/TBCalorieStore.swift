@@ -83,13 +83,31 @@ final class TBCalorieStore {
 
     func entries(_ day: Date) -> [TBLogEntry] { logs[Self.dayFormat.string(from: day)] ?? [] }
 
-    func add(_ entry: TBLogEntry, on day: Date) { logs[Self.dayFormat.string(from: day), default: []].append(entry) }
+    func add(_ entry: TBLogEntry, on day: Date) {
+        let key = Self.dayFormat.string(from: day)
+        logs[key, default: []].append(entry)
+        TBNutritionSync.sync(day: key, entries: logs[key] ?? [])
+    }
 
     func remove(_ entry: TBLogEntry, on day: Date) {
         let key = Self.dayFormat.string(from: day)
         logs[key]?.removeAll { $0.id == entry.id }
         if logs[key]?.isEmpty == true { logs[key] = nil }
+        TBNutritionSync.sync(day: key, entries: logs[key] ?? [])
     }
 
-    func clear(_ day: Date) { logs[Self.dayFormat.string(from: day)] = nil }
+    func clear(_ day: Date) {
+        let key = Self.dayFormat.string(from: day)
+        logs[key] = nil
+        TBNutritionSync.sync(day: key, entries: [])
+    }
+
+    /// Sends every logged day to NOOP's Nutrition metrics once per launch (see `TBNutritionSync`).
+    @ObservationIgnored private var syncedAllThisLaunch = false
+
+    func syncAllToNOOPOnce() {
+        guard !syncedAllThisLaunch else { return }
+        syncedAllThisLaunch = true
+        TBNutritionSync.syncAll(logs)
+    }
 }
