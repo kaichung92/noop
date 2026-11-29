@@ -506,6 +506,9 @@ struct TBEnergyTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .task(id: "\(t.day)|\(t.inKcal ?? 0)|\(Int(t.outKcal))|\(Int(left))|\(Int(protein))") {
+            TBCaloriesWidgetPublisher.publish(data)
+        }
         .accessibilityLabel("Calories: \(tbFmt0(t.inKcal ?? 0)) in, \(tbFmt0(t.outKcal)) out, \(tbFmt0(protein)) grams protein, \(tbFmt0(abs(left))) \(left >= 0 ? "left to eat" : "over")")
     }
 

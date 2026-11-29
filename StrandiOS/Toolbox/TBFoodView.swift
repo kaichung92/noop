@@ -7,6 +7,9 @@ struct TBFoodView: View {
     @Environment(TBCalorieStore.self) private var store
     @ObservedObject var repo: Repository
     @ObservedObject var profile: ProfileStore
+    /// Open one of the add sheets on arrival (from a widget button).
+    var initialSheet: Sheet? = nil
+    @State private var openedInitial = false
     @State private var bodyStore = TBBodyStore.shared
     @State private var deficit = TBEnergyTarget.deficit
     /// The day picked with ‹ ›, or nil for NOOP's current day.
@@ -25,6 +28,11 @@ struct TBFoodView: View {
     private var todayKey: String { TBDay.todayKey(repo) }
     private var isShowingToday: Bool { dayKey >= todayKey }
     private var entries: [TBLogEntry] { store.entries(day) }
+    /// Changes whenever a figure the Calories widget shows could have changed.
+    private var widgetKey: String {
+        let todayLog = store.logs[todayKey] ?? []
+        return "\(todayKey)|\(todayLog.count)|\(todayLog.reduce(0) { $0 + $1.kcal })|\(deficit)|\(store.proteinGoal)|\(repo.days.last?.activeKcalEst ?? 0)"
+    }
     private var data: TBEnergyData { TBEnergyData(repo: repo, profile: profile, food: store, bodyStore: bodyStore) }
 
     var body: some View {
@@ -88,7 +96,18 @@ struct TBFoodView: View {
             }
             .environment(store)
         }
-        .onAppear { store.syncAllToNOOPOnce(); bodyStore.syncWeightToNOOP() }
+        .onAppear {
+            store.syncAllToNOOPOnce(); bodyStore.syncWeightToNOOP()
+            if let initialSheet, !openedInitial {
+                openedInitial = true
+                // Let the screen finish appearing; a sheet presented during that is dropped.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    sheet = initialSheet
+                }
+            }
+        }
+        .task(id: widgetKey) { TBCaloriesWidgetPublisher.publish(data, deficit: deficit) }
         .onChange(of: sheet == nil) { _, closed in if closed { deficit = TBEnergyTarget.deficit } }
         .confirmationDialog("Clear this day's log?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { store.clear(day) }

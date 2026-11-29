@@ -15,5 +15,6 @@ struct NOOPWidgetBundle: WidgetBundle {
         StressWidget()
         LiftLiveActivity()
         SyncLiveActivity()
+        CaloriesWidget()  // Toolbox (fork)
     }
 }

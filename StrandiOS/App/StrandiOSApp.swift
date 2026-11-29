@@ -321,6 +321,9 @@ struct StrandiOSApp: App {
                 .onOpenURL { url in
                     if url.host == "import-health" {
                         model.handleHealthImportURL(url)
+                    } else {
+                        // Toolbox (fork): noop://food… from the Calories widget.
+                        TBFoodLinkRouter.shared.handle(url)
                     }
                 }
                 .alert("Import Apple Health data?", isPresented: healthImportAlertPresented) {
