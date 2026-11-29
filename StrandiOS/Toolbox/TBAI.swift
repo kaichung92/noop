@@ -280,8 +280,42 @@ enum TBPhotoEstimator {
 // MARK: - Screens
 
 /// Photo and/or description in, itemised estimate out; pick which items to log.
+/// The system camera, returning one photo.
+struct TBCameraPicker: UIViewControllerRepresentable {
+    var onPhoto: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    static var isAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: TBCameraPicker
+        init(_ parent: TBCameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage { parent.onPhoto(img) }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}
+
 struct TBAIEstimateView: View {
     var day: Date
+    /// Open the camera straight away (the "Snap a meal" shortcut).
+    var startWithCamera = false
     @Environment(TBCalorieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
@@ -294,6 +328,10 @@ struct TBAIEstimateView: View {
     @State private var included: Set<UUID> = []
     @State private var error: String?
     @State private var showSettings = false
+    @State private var showCamera = false
+    @State private var openedCamera = false
+
+    private static let maxPhotos = 4
 
     private var hasKey: Bool { TBAPIKeyStore.effectiveKey != nil }
 
@@ -310,15 +348,31 @@ struct TBAIEstimateView: View {
                 }
 
                 Section {
-                    PhotosPicker(selection: $picks, maxSelectionCount: 4, matching: .images) {
-                        Label(images.isEmpty ? "Choose meal photos" : "Change photos", systemImage: "photo.on.rectangle")
+                    if TBCameraPicker.isAvailable {
+                        Button { showCamera = true } label: {
+                            Label(images.isEmpty ? "Take photo" : "Take another photo", systemImage: "camera")
+                        }
+                        .disabled(images.count >= Self.maxPhotos)
+                    }
+                    PhotosPicker(selection: $picks, maxSelectionCount: Self.maxPhotos, matching: .images) {
+                        Label(images.isEmpty ? "Choose from photos" : "Choose from photos instead", systemImage: "photo.on.rectangle")
                     }
                     if !images.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ForEach(Array(images.enumerated()), id: \.offset) { _, img in
+                                ForEach(Array(images.enumerated()), id: \.offset) { i, img in
                                     Image(uiImage: img).resizable().scaledToFill()
                                         .frame(width: 84, height: 84).clipShape(RoundedRectangle(cornerRadius: 10))
+                                        .overlay(alignment: .topTrailing) {
+                                            Button { images.remove(at: i) } label: {
+                                                Image(systemName: "xmark.circle.fill").font(.system(size: 20))
+                                                    .symbolRenderingMode(.palette)
+                                                    .foregroundStyle(Color.tbText, Color.tbBg.opacity(0.7))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .padding(4)
+                                            .accessibilityLabel("Remove photo")
+                                        }
                                 }
                             }
                         }
@@ -389,7 +443,23 @@ struct TBAIEstimateView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { TBAISettingsView() }
+            .fullScreenCover(isPresented: $showCamera) {
+                TBCameraPicker { img in
+                    if images.count < Self.maxPhotos { images.append(img) }
+                }
+                .ignoresSafeArea()
+            }
             .onChange(of: picks) { _, newPicks in loadPhotos(newPicks) }
+            .onAppear {
+                if startWithCamera, !openedCamera, TBCameraPicker.isAvailable {
+                    openedCamera = true
+                    // Wait for this sheet to finish sliding up; presenting during it is dropped.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        showCamera = true
+                    }
+                }
+            }
         }
     }
 

@@ -15,7 +15,7 @@ struct TBFoodView: View {
     @State private var confirmClear = false
 
     enum Sheet: Identifiable {
-        case addFood, quickAdd, newRecipe, goals, aiEstimate, aiSettings
+        case addFood, quickAdd, newRecipe, goals, aiEstimate, aiCamera, aiSettings
         var id: Int { hashValue }
     }
 
@@ -34,7 +34,7 @@ struct TBFoodView: View {
 
             Section {
                 if entries.isEmpty {
-                    Text("Nothing logged yet. Tap Add food below.").foregroundColor(.tbMuted).font(.subheadline)
+                    Text("Nothing logged yet. Tap + to add food.").foregroundColor(.tbMuted).font(.subheadline)
                 }
                 ForEach(entries) { e in
                     HStack {
@@ -54,19 +54,7 @@ struct TBFoodView: View {
                     if !entries.isEmpty { Button("Clear day") { confirmClear = true }.font(.caption).foregroundColor(.tbLossRed) }
                 }
             } footer: {
-                if !entries.isEmpty { Text("Swipe left on an item to remove it.") }
-            }
-            .listRowBackground(Color.tbCard)
-
-            Section {
-                Button { sheet = .addFood } label: {
-                    Label("Add food", systemImage: "plus.circle.fill").font(.headline).foregroundColor(.tbGold)
-                }
-                Button { sheet = .aiEstimate } label: { Label("AI estimate (photo or description)", systemImage: "camera.viewfinder") }
-                Button { sheet = .quickAdd } label: { Label("Quick add", systemImage: "bolt.fill") }
-                Button { sheet = .newRecipe } label: { Label("New recipe", systemImage: "list.bullet.rectangle") }
-            } footer: {
-                Text("Food values are approximate, from standard nutrition tables and HPB figures for hawker food. Hawker dishes list calories only, as protein varies too much between stalls. AI estimates use your own Anthropic API key and send the photo to Anthropic. Daily totals also feed NOOP's Nutrition metrics (Calories In, Protein, Carbs, Fat) in Explore and Trends.")
+                Text((entries.isEmpty ? "" : "Swipe left on an item to remove it. ") + "Food values are approximate, from standard nutrition tables and HPB figures for hawker food. AI estimates use your own Anthropic API key and send the photo to Anthropic. Daily totals also feed NOOP's Nutrition metrics in Explore and Trends.")
             }
             .listRowBackground(Color.tbCard)
 
@@ -74,6 +62,8 @@ struct TBFoodView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.tbBg)
+        .contentMargins(.bottom, 88, for: .scrollContent)  // room for the + button
+        .overlay(alignment: .bottomTrailing) { addButton }
         .navigationTitle("Calories")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -92,6 +82,7 @@ struct TBFoodView: View {
                 case .newRecipe: TBRecipeView(editing: nil)
                 case .goals: TBGoalsView()
                 case .aiEstimate: TBAIEstimateView(day: day)
+                case .aiCamera: TBAIEstimateView(day: day, startWithCamera: true)
                 case .aiSettings: TBAISettingsView()
                 }
             }
@@ -102,6 +93,31 @@ struct TBFoodView: View {
         .confirmationDialog("Clear this day's log?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { store.clear(day) }
         }
+    }
+
+    // ── Add ──
+
+    /// Floating + at the bottom right; the menu holds every way to add food.
+    private var addButton: some View {
+        Menu {
+            if TBCameraPicker.isAvailable {
+                Button { sheet = .aiCamera } label: { Label("Snap a meal (AI)", systemImage: "camera") }
+            }
+            Button { sheet = .aiEstimate } label: { Label("AI estimate from photos or text", systemImage: "sparkles") }
+            Button { sheet = .addFood } label: { Label("Search foods", systemImage: "magnifyingglass") }
+            Button { sheet = .quickAdd } label: { Label("Quick add calories", systemImage: "bolt.fill") }
+            Button { sheet = .newRecipe } label: { Label("New recipe", systemImage: "list.bullet.rectangle") }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(Color.tbOnGold)
+                .frame(width: 58, height: 58)
+                .background(Circle().fill(Color.tbGold))
+                .shadow(color: Color.tbBg.opacity(0.5), radius: 8, y: 4)
+        }
+        .padding(.trailing, 20)
+        .padding(.bottom, 16)
+        .accessibilityLabel("Add food")
     }
 
     // ── Totals ──
