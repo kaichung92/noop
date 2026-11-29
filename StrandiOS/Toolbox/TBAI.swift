@@ -127,7 +127,7 @@ enum TBPhotoEstimator {
     The user knows what they ate: when their description conflicts with the photo, follow the description.
     When something is ambiguous, choose the most likely option and state the assumption in notes.
     If there is no food or drink to estimate, return an empty items list and say so in notes.
-    Always answer by calling the record_meal tool.
+    Always answer by calling the record_meal tool, never with plain text, and do not ask questions.
     """
 
     private static let toolName = "record_meal"
@@ -190,7 +190,6 @@ enum TBPhotoEstimator {
             "tools": [["name": toolName,
                        "description": "Record the itemised nutrition estimate for the meal.",
                        "input_schema": mealSchema] as [String: Any]],
-            "tool_choice": ["type": "tool", "name": toolName],
             "messages": [["role": "user", "content": content] as [String: Any]],
         ]
 
@@ -221,7 +220,12 @@ enum TBPhotoEstimator {
             case 403: throw TBEstimateError(message: "This API key doesn't have access to \(model.label). Try another model in AI settings.")
             case 404: throw TBEstimateError(message: "\(model.label) wasn't found for this key. Try another model in AI settings.")
             case 429: throw TBEstimateError(message: "Too many requests right now. Wait a minute and try again.")
-            case 400: throw TBEstimateError(message: "The request was rejected (\(apiMessage)). If your account has no credit, add some in the Anthropic console.")
+            case 400:
+                let lower = apiMessage.lowercased()
+                if lower.contains("credit") || lower.contains("billing") {
+                    throw TBEstimateError(message: "Your Anthropic account is out of credit. Add some in the Anthropic console.")
+                }
+                throw TBEstimateError(message: "The request was rejected: \(apiMessage)")
             case 500...599: throw TBEstimateError(message: "Anthropic's servers had a problem. Try again shortly.")
             default: throw TBEstimateError(message: "Anthropic returned an error (\(status)) \(apiMessage)")
             }
@@ -231,10 +235,26 @@ enum TBPhotoEstimator {
             throw TBEstimateError(message: "Claude couldn't do this one. Try other photos or rewording your description.")
         }
         let blocks = json?["content"] as? [[String: Any]] ?? []
-        guard let input = blocks.first(where: { ($0["type"] as? String) == "tool_use" })?["input"] as? [String: Any] else {
-            throw TBEstimateError(message: "Couldn't read Claude's answer. Try again.")
+        // The tool isn't forced (newer models reject a forced tool_choice), so the prompt asks for it and a
+        // plain-text JSON answer is accepted as a fallback.
+        if let input = blocks.first(where: { ($0["type"] as? String) == "tool_use" })?["input"] as? [String: Any] {
+            return parseMeal(input)
         }
-        return parseMeal(input)
+        let text = blocks.compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }
+            .joined(separator: "\n")
+        if let obj = jsonObject(in: text), obj["items"] != nil {
+            return parseMeal(obj)
+        }
+        let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        throw TBEstimateError(message: said.isEmpty ? "Couldn't read Claude's answer. Try again."
+                                                    : "Claude didn't give an estimate: \(said.prefix(300))")
+    }
+
+    /// The outermost `{…}` in `text` parsed as a JSON object, if there is one.
+    private static func jsonObject(in text: String) -> [String: Any]? {
+        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
+              let data = String(text[start...end]).data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
     private static func number(_ v: Any?) -> Double {
