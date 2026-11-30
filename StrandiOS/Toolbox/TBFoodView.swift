@@ -66,7 +66,7 @@ struct TBFoodView: View {
             }
             .listRowBackground(Color.tbCard)
 
-            TBEnergyHistory(data: data, deficit: deficit) { pickedDay = $0 }
+            TBEnergyHistory(data: data, deficit: deficit, selectedDay: dayKey) { pickedDay = $0 }
         }
         .scrollContentBackground(.hidden)
         .background(Color.tbBg)
