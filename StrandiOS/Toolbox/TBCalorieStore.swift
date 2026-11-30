@@ -26,10 +26,17 @@ final class TBCalorieStore {
         var sugarLimit: Double
     }
 
-    private static var fileURL: URL {
+    static var fileURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("toolbox-calories.json")
+    }
+
+    /// Re-reads the file (after a Toolbox backup is restored) and resends every day to NOOP's Nutrition.
+    func reloadFromDisk() {
+        load()
+        syncedAllThisLaunch = false
+        syncAllToNOOPOnce()
     }
 
     init() { load() }

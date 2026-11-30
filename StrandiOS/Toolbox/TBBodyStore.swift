@@ -33,10 +33,16 @@ final class TBBodyStore {
         var goalFat: Double?
     }
 
-    private static var fileURL: URL {
+    static var fileURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("toolbox-body.json")
+    }
+
+    /// Re-reads the file after a Toolbox backup is restored.
+    func reloadFromDisk() {
+        if let data = try? Data(contentsOf: Self.fileURL) { _ = apply(data, merge: false) }
+        syncWeightToNOOP()
     }
 
     init() {
