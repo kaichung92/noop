@@ -27,6 +27,8 @@ final class TBBodyStore {
     /// Calories under burn from an applied weekly review, used instead of the plan's own. Cleared when
     /// the goal changes.
     var planOverride: Double? = nil { didSet { save() } }
+    /// The day the goal was set (yyyy-MM-dd): progress is shown from where you were then.
+    var goalSince: String? = nil { didSet { save() } }
     /// Weekly AI reviews, newest last.
     var reviews: [TBGoalReview] = [] { didSet { save() } }
 
@@ -38,6 +40,7 @@ final class TBBodyStore {
         var goalFat: Double?
         var planOverride: Double?
         var reviews: [TBGoalReview]?
+        var goalSince: String?
     }
 
     static var fileURL: URL {
@@ -49,6 +52,10 @@ final class TBBodyStore {
 
     init() {
         if let data = try? Data(contentsOf: Self.fileURL) { apply(data, merge: false) }
+        // A goal set before the start day was recorded starts from now.
+        if goalSince == nil && (goalWeight != nil || goalFat != nil) {
+            goalSince = TBGymStore.dayFormat.string(from: Date())
+        }
     }
 
     @discardableResult
@@ -67,6 +74,7 @@ final class TBBodyStore {
             goalFat = s.goalFat
             planOverride = s.planOverride
             reviews = s.reviews ?? []
+            goalSince = s.goalSince
         }
         return true
     }
@@ -74,7 +82,7 @@ final class TBBodyStore {
     private func save() {
         guard !loading else { return }
         let s = Snapshot(entries: entries, goalWeight: goalWeight, goalFat: goalFat,
-                         planOverride: planOverride, reviews: reviews.isEmpty ? nil : reviews)
+                         planOverride: planOverride, reviews: reviews.isEmpty ? nil : reviews, goalSince: goalSince)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.fileURL, options: .atomic) }
     }
 
@@ -109,6 +117,7 @@ final class TBBodyStore {
     /// Weight and body fat goals are independent; either or both can be set.
     func setGoal(weight: Double?, fat: Double?) {
         loading = true
+        if weight != goalWeight || fat != goalFat { goalSince = TBGymStore.dayFormat.string(from: Date()) }
         goalWeight = weight
         goalFat = fat
         planOverride = nil
@@ -119,6 +128,16 @@ final class TBBodyStore {
     /// 7-day average weight and body fat at the latest weigh-in.
     var currentWeight: Double? { Self.rollingAverage(entries) { $0.weight }.last ?? nil }
     var currentFat: Double? { Self.rollingAverage(entries.filter { $0.fat != nil }) { $0.fat }.last ?? nil }
+
+    /// 7-day average weight and body fat at the last weigh-in on or before `date` (the first weigh-in
+    /// if there's none before it).
+    func averages(on date: String) -> (weight: Double?, fat: Double?) {
+        let upTo = entries.filter { $0.date <= date }
+        let list = upTo.isEmpty ? Array(entries.prefix(1)) : upTo
+        let fats = list.filter { $0.fat != nil }
+        return (Self.rollingAverage(list) { $0.weight }.last ?? nil,
+                Self.rollingAverage(fats.isEmpty ? Array(entries.filter { $0.fat != nil }.prefix(1)) : fats) { $0.fat }.last ?? nil)
+    }
 
     /// The plan toward the goal from where you are now. Nil without a goal or a weigh-in.
     var plan: TBGoalPlan? {

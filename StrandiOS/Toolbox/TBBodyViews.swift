@@ -6,7 +6,8 @@ private func tbParseBody(_ s: String) -> Double? {
     Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
 }
 
-/// Weight and body fat: weigh-ins, the 7-day average trend, and progress toward a goal.
+/// Weight and body fat, as panels: weight and body fat now, fat vs lean, progress toward the goal, the
+/// weigh-ins chart, the plan, the weekly review, and recent weigh-ins.
 struct TBBodyView: View {
     @Environment(TBBodyStore.self) private var body_
     @State private var sheet: Sheet?
@@ -45,38 +46,35 @@ struct TBBodyView: View {
     private var entries: [TBBodyEntry] { body_.entries }
 
     var body: some View {
-        List {
-            Section { summary }
-                .listRowBackground(Color.tbCard)
-
-            if let plan = body_.plan {
-                Section { TBGoalPlanCard(plan: plan) } header: { Text("Plan") }
-                    .listRowBackground(Color.tbCard)
-                Section { TBGoalReviewCard() } header: { Text("Weekly review") }
-                    .listRowBackground(Color.tbCard)
-            }
-
-            Section {
-                if entries.isEmpty {
-                    Text("No weigh-ins yet.").foregroundColor(.tbMuted)
-                } else {
-                    Picker("Metric", selection: $metric) {
-                        ForEach(Metric.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                nowRow
+                if let w = body_.currentWeight, let f = body_.currentFat { composition(weight: w, fat: f) }
+                goalSection
+                chartPanel
+                if let plan = body_.plan {
+                    TBGoalPlanCard(plan: plan).padding(.top, 8)
+                    VStack(alignment: .leading, spacing: 8) {
+                        tbCaps("Weekly review")
+                        TBGoalReviewCard()
                     }
-                    .pickerStyle(.segmented)
-                    chart
-                    Picker("Range", selection: $range) {
-                        ForEach(ChartRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    selectionRow
+                    .padding(16)
+                    .background(NoopPanelSurface(cornerRadius: 22))
+                    .padding(.top, 4)
                 }
-            } header: { Text("Weigh-ins") }
-            .listRowBackground(Color.tbCard)
+                if !entries.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        lastWeighInTile
+                        monthTile
+                    }
+                    .padding(.top, 4)
+                    recentPanel
+                }
+            }
+            .padding(16)
+            .padding(.bottom, 72)  // room for the + button
         }
-        .scrollContentBackground(.hidden)
         .background(Color.tbBg)
-        .contentMargins(.bottom, 88, for: .scrollContent)  // room for the + button
         .overlay(alignment: .bottomTrailing) {
             Button { sheet = .weighIn } label: {
                 Image(systemName: "plus")
@@ -108,86 +106,179 @@ struct TBBodyView: View {
         }
     }
 
-    private var summary: some View {
-        let avg = TBBodyStore.rollingAverage(entries) { $0.weight }
-        let latestAvg = avg.last ?? nil
-        let fatAvg = TBBodyStore.rollingAverage(entries.filter { $0.fat != nil }) { $0.fat }.last ?? nil
+    // MARK: Now
+
+    private var nowRow: some View {
+        let latest = entries.last
+        let latestFat = entries.last { $0.fat != nil }
         let trend = TBBodyStore.trendPerWeek(entries)
-        let target = body_.targetWeight
-        let lean = TBBodyStore.leanMass(entries)
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                TBStat(label: "Weight (7-day avg)", value: latestAvg.map { "\(tbFmt1($0)) kg" } ?? "—",
-                       sub: entries.last.map { "Latest \(tbNum($0.weight)) kg on \($0.date)" }, color: .tbGold, size: 24)
-                TBStat(label: "Body fat", value: fatAvg.map { "\(tbFmt1($0))%" } ?? "—",
-                       sub: lean.map { "Lean mass \(tbFmt1($0)) kg" }, color: .tbProteinC, size: 24)
+        let fatChange = TBBodyStore.change(entries, days: 28) { $0.fat }
+        // trendPerWeek needs 6+ weigh-ins spanning 2+ weeks within the last 4.
+        let lastDay = entries.last.map { TBBodyStore.dayNumber($0.date) } ?? 0
+        let recentCount = entries.filter { lastDay - TBBodyStore.dayNumber($0.date) <= 27 }.count
+        let trendWait = recentCount < 6 ? "Trend after \(6 - recentCount) more" : "Trend after 2 weeks"
+        return HStack(alignment: .top, spacing: 8) {
+            tile {
+                tbCaps("Weight")
+                Text(body_.currentWeight.map { "\(tbKg($0))" } ?? "—")
+                    .font(.system(size: 26, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
+                    + Text(body_.currentWeight == nil ? "" : " kg").font(.caption).foregroundColor(.tbMuted)
+                Text(latest.map { "7-day avg · \(dayName($0.date) == "Today" ? "today" : "latest") \(tbKg($0.weight))" } ?? "Log a weigh-in")
+                    .font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8)
+                Text(trend.map { String(format: "%+.2f kg/wk", $0) } ?? (latest == nil ? " " : trendWait))
+                    .font(.caption).monospacedDigit().foregroundColor(.tbText).padding(.top, 3)
             }
-            HStack(alignment: .top) {
-                TBStat(label: "Trend", value: trend.map { String(format: "%+.2f kg/wk", $0) } ?? "—",
-                       sub: trend == nil ? "Needs 6+ weigh-ins over 2+ weeks" : "From the last 4 weeks", size: 18)
-                Button { sheet = .goal } label: {
-                    HStack(alignment: .top, spacing: 4) {
-                        TBStat(label: "Goal", value: target.map { w in "\(tbFmt1(w)) kg" + (body_.goalFat.map { " · \(tbNum($0))%" } ?? "") } ?? "Set goal",
-                               sub: target == nil ? nil
-                                   : body_.plan?.phase == .recomp ? "Same weight, less fat" : goalSub(latestAvg, target, trend),
-                               color: target == nil ? .tbGold : .tbText, size: 18)
-                        Image(systemName: "pencil").font(.caption).foregroundColor(.tbMuted).padding(.top, 2)
+            tile {
+                tbCaps("Body fat")
+                Text(body_.currentFat.map { tbKg($0) } ?? "—")
+                    .font(.system(size: 26, weight: .bold)).monospacedDigit().foregroundColor(.tbText)
+                    + Text(body_.currentFat == nil ? "" : "%").font(.caption).foregroundColor(.tbMuted)
+                Text(latestFat.map { "7-day avg · \(dayName($0.date) == "Today" ? "today" : "latest") \(tbKg($0.fat ?? 0))" } ?? "Log body fat")
+                    .font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8)
+                Text(fatChange.map { String(format: "%+.1f pts in 4 wk", $0) } ?? " ")
+                    .font(.caption).monospacedDigit()
+                    .foregroundColor((fatChange ?? 0) < 0 ? .tbProteinC : .tbText)
+                    .padding(.top, 3)
+            }
+        }
+    }
+
+    private func composition(weight: Double, fat: Double) -> some View {
+        let fatKg = weight * fat / 100
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                tbCaps("Composition")
+                Spacer()
+                Text("\(tbKg(weight)) kg").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+            }
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    Rectangle().fill(TBBodyColors.fat).frame(width: geo.size.width * CGFloat(min(max(fat / 100, 0), 1)))
+                    Rectangle().fill(TBBodyColors.lean)
+                }
+            }
+            .frame(height: 10)
+            .clipShape(Capsule())
+            HStack {
+                Text("Fat \(tbKg(fatKg)) kg").foregroundColor(TBBodyColors.fat)
+                Spacer()
+                Text("Lean \(tbKg(weight - fatKg)) kg").foregroundColor(TBBodyColors.lean)
+            }
+            .font(.caption.weight(.semibold)).monospacedDigit()
+        }
+        .padding(14)
+        .background(NoopPanelSurface(cornerRadius: 20))
+    }
+
+    // MARK: Goal
+
+    @ViewBuilder
+    private var goalSection: some View {
+        let goalLabel = [body_.goalWeight.map { "\(tbNum($0)) kg" }, body_.goalFat.map { "\(tbNum($0))%" }]
+            .compactMap { $0 }.joined(separator: " · ")
+        Button { sheet = .goal } label: {
+            HStack {
+                tbCaps(goalLabel.isEmpty ? "Goal" : "Goal · \(goalLabel)")
+                Spacer()
+                Image(systemName: "pencil").font(.caption).foregroundColor(.tbMuted)
+            }
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 12)
+        .accessibilityLabel(goalLabel.isEmpty ? "Set goal" : "Edit goal")
+
+        let gauges = goalGauges
+        if gauges.isEmpty {
+            Button { sheet = .goal } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(goalLabel.isEmpty ? "Set a goal" : "Log a weigh-in with body fat")
+                            .font(.system(size: 16, weight: .semibold)).foregroundColor(.tbText)
+                        Text(goalLabel.isEmpty ? "A weight, a body fat %, or both" : "to see progress toward \(goalLabel)")
+                            .font(.caption).foregroundColor(.tbMuted)
                     }
-                    .contentShape(Rectangle())
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundColor(.tbMuted)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(target == nil ? "Set goal" : "Edit goal")
+                .padding(14)
+                .background(NoopPanelSurface(cornerRadius: 20))
+                .contentShape(Rectangle())
             }
-            if let goalFat = body_.goalFat, let target {
-                Button { sheet = .goal } label: {
-                    compositionGoal(currentWeight: latestAvg, currentFat: fatAvg, targetWeight: target, targetFat: goalFat)
+            .buttonStyle(.plain)
+        } else {
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(gauges) { g in TBGoalGaugeTile(gauge: g) }
+            }
+        }
+    }
+
+    /// Body fat, fat mass and lean mass for a body fat goal; weight for a weight-only goal.
+    private var goalGauges: [TBGoalGauge] {
+        let since = body_.goalSince
+        let start = since.map { body_.averages(on: $0) }
+        let sinceText = since.flatMap { TBGymStore.dayFormat.date(from: $0) }?.formatted(.dateTime.day().month(.abbreviated))
+        var out: [TBGoalGauge] = []
+        if let goalFat = body_.goalFat, let fat = body_.currentFat, let weight = body_.currentWeight {
+            let goalWeight = body_.targetWeight ?? weight
+            let fatKg = weight * fat / 100, goalFatKg = goalWeight * goalFat / 100
+            let startFatKg = start.flatMap { s in s.weight.flatMap { w in s.fat.map { w * $0 / 100 } } }
+            let startLean = start.flatMap { s in s.weight.flatMap { w in s.fat.map { w - w * $0 / 100 } } }
+            out.append(TBGoalGauge(id: "fat%", title: "Body fat", now: fat, goal: goalFat, start: start?.fat,
+                                   unit: "%", changeUnit: " pts", since: sinceText, color: .tbGold))
+            out.append(TBGoalGauge(id: "fatkg", title: "Fat", now: fatKg, goal: goalFatKg, start: startFatKg,
+                                   unit: " kg", changeUnit: " kg", since: sinceText, color: TBBodyColors.fat))
+            out.append(TBGoalGauge(id: "lean", title: "Lean", now: weight - fatKg, goal: goalWeight - goalFatKg, start: startLean,
+                                   unit: " kg", changeUnit: " kg", since: sinceText, color: TBBodyColors.lean))
+        } else if let goalWeight = body_.goalWeight, let weight = body_.currentWeight {
+            out.append(TBGoalGauge(id: "weight", title: "Weight", now: weight, goal: goalWeight, start: start?.weight,
+                                   unit: " kg", changeUnit: " kg", since: sinceText, color: .tbGold))
+        }
+        return out
+    }
+
+    // MARK: Chart
+
+    private var chartPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                tbCaps("Weigh-ins")
+                Spacer()
+                Picker("Metric", selection: $metric) {
+                    ForEach(Metric.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+            }
+            if entries.isEmpty {
+                Text("No weigh-ins yet. Tap + to log one.").font(.subheadline).foregroundColor(.tbMuted)
+                    .frame(maxWidth: .infinity, minHeight: 80)
+            } else {
+                chart
+                Picker("Range", selection: $range) {
+                    ForEach(ChartRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                if let sel = selected {
+                    Button { sheet = .edit(sel.entry) } label: {
+                        HStack {
+                            Text(dayName(sel.entry.date)).foregroundColor(.tbMuted)
+                            Text("\(tbKg(sel.entry.weight)) kg").fontWeight(.semibold)
+                            if let f = sel.entry.fat { Text("\(tbKg(f))%").foregroundColor(.tbMuted) }
+                            Spacer()
+                            Text("Edit").foregroundColor(.tbGold)
+                        }
+                        .font(.subheadline).monospacedDigit()
                         .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
-        .padding(.vertical, 6)
-    }
-
-    /// What the weight + body fat goal means in fat and lean mass, against where you are now.
-    private func compositionGoal(currentWeight: Double?, currentFat: Double?, targetWeight: Double, targetFat: Double) -> some View {
-        let targetFatKg = targetWeight * targetFat / 100
-        let targetLean = targetWeight - targetFatKg
-        let nowFatKg: Double? = currentWeight.flatMap { w in currentFat.map { w * $0 / 100 } }
-        let nowLean: Double? = currentWeight.flatMap { w in nowFatKg.map { w - $0 } }
-        return VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(Color.tbStroke)
-            HStack(alignment: .top) {
-                TBStat(label: "Goal body fat", value: "\(tbNum(targetFat))%",
-                       sub: currentFat.map { change($0 - targetFat, unit: " pts", verbs: ("to lose", "to gain")) } ?? "Log body fat",
-                       color: .tbProteinC, size: 18)
-                TBStat(label: "Goal fat mass", value: "\(tbFmt1(targetFatKg)) kg",
-                       sub: nowFatKg.map { change($0 - targetFatKg, unit: " kg", verbs: ("to lose", "to gain")) },
-                       size: 18)
-                TBStat(label: "Goal lean mass", value: "\(tbFmt1(targetLean)) kg",
-                       sub: nowLean.map { change(targetLean - $0, unit: " kg", verbs: ("to gain", "to lose"), keep: true) },
-                       size: 18)
-            }
-        }
-    }
-
-    /// "1.2 kg to lose" style text. `positive` is the amount in the direction of the first verb.
-    private func change(_ positive: Double, unit: String, verbs: (String, String), keep: Bool = false) -> String {
-        if abs(positive) < 0.2 { return keep ? "Keep it" : "You're there" }
-        return "\(tbFmt1(abs(positive)))\(unit) \(positive > 0 ? verbs.0 : verbs.1)"
-    }
-
-    private func goalSub(_ current: Double?, _ target: Double?, _ trend: Double?) -> String? {
-        guard let current, let target else { return body_.goalFat.map { "\(tbNum($0))% body fat (log body fat to see a weight)" } }
-        let diff = target - current
-        if abs(diff) < 0.2 { return "You're there" }
-        var s = "\(tbFmt1(abs(diff))) kg to \(diff < 0 ? "lose" : "gain")"
-        if let trend, trend != 0, (diff < 0) == (trend < 0) {
-            let weeks = abs(diff / trend)
-            s += " · ~\(Int(weeks.rounded())) wk at this pace"
-        }
-        return s
+        .padding(16)
+        .background(NoopPanelSurface(cornerRadius: 22))
+        .padding(.top, 4)
     }
 
     /// One weigh-in on the chart: its value for the chosen metric and that metric's 7-day average.
@@ -263,32 +354,200 @@ struct TBBodyView: View {
         }
     }
 
-    /// The picked weigh-in (or the latest) with edit and delete.
-    private var selectionRow: some View {
-        let shown = selected?.entry ?? series.last?.entry ?? entries.last
-        return Group {
-            if let e = shown {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(TBGymStore.dayFormat.date(from: e.date)?.formatted(date: .abbreviated, time: .omitted) ?? e.date)
-                            .font(.caption).foregroundColor(.tbMuted)
-                        HStack(spacing: 6) {
-                            Text("\(tbNum(e.weight)) kg").font(.headline.monospacedDigit())
-                            if let fat = e.fat { Text("\(tbNum(fat))%").font(.subheadline.monospacedDigit()).foregroundColor(.tbMuted) }
-                        }
-                    }
-                    Spacer()
-                    Button("Edit") { sheet = .edit(e) }.buttonStyle(.bordered)
-                    Button(role: .destructive) { body_.delete(e.date); selectedDate = nil } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Delete weigh-in")
-                }
-            }
+    // MARK: Weigh-in tiles
+
+    private var lastWeighInTile: some View {
+        let e = entries.last
+        let prev = entries.dropLast().last
+        return tile {
+            tbCaps("Last weigh-in")
+            Text(e.map { "\(tbKg($0.weight)) kg" } ?? "—").font(.system(size: 18, weight: .bold)).monospacedDigit()
+                .foregroundColor(.tbText)
+            Text(e.map { [dayName($0.date), $0.fat.map { "\(tbKg($0))%" }].compactMap { $0 }.joined(separator: " · ") } ?? "")
+                .font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+            Text(e.flatMap { e in prev.map { String(format: "%+.1f vs %@", e.weight - $0.weight, dayName($0.date)) } } ?? " ")
+                .font(.caption).monospacedDigit().foregroundColor(.tbText).padding(.top, 3)
         }
     }
 
+    private var monthTile: some View {
+        let today = TBGymStore.dayFormat.string(from: Date())
+        let month = String(today.prefix(7))
+        let count = entries.filter { $0.date.hasPrefix(month) }.count
+        // Days in a row with a weigh-in, counting back from today (or yesterday before today's).
+        let have = Set(entries.map(\.date))
+        var streak = 0
+        var day = Date()
+        if !have.contains(today) { day = Calendar.current.date(byAdding: .day, value: -1, to: day) ?? day }
+        while have.contains(TBGymStore.dayFormat.string(from: day)) {
+            streak += 1
+            day = Calendar.current.date(byAdding: .day, value: -1, to: day) ?? day
+        }
+        return tile {
+            tbCaps("This month")
+            Text("\(count)").font(.system(size: 18, weight: .bold)).monospacedDigit().foregroundColor(.tbText)
+            Text("weigh-in\(count == 1 ? "" : "s")").font(.caption).foregroundColor(.tbMuted)
+            Text(streak > 1 ? "\(streak)-day streak" : " ").font(.caption).foregroundColor(.tbProteinC).padding(.top, 3)
+        }
+    }
+
+    private var recentPanel: some View {
+        let recent = Array(entries.suffix(6).reversed())
+        return VStack(alignment: .leading, spacing: 0) {
+            tbCaps("Recent").padding(.bottom, 4)
+            ForEach(Array(recent.enumerated()), id: \.element.id) { i, e in
+                let prev = entries.last(where: { $0.date < e.date })
+                Button { sheet = .edit(e) } label: {
+                    HStack(spacing: 10) {
+                        Text(dayName(e.date)).font(.caption).foregroundColor(.tbMuted).frame(width: 64, alignment: .leading)
+                        Text("\(tbKg(e.weight)) kg").font(.subheadline.weight(.semibold)).foregroundColor(.tbText)
+                        Spacer()
+                        if let f = e.fat { Text("\(tbKg(f))%").font(.subheadline).foregroundColor(.tbMuted) }
+                        Text(prev.map { String(format: "%+.1f", e.weight - $0.weight) } ?? "—")
+                            .font(.caption).foregroundColor(.tbMuted).frame(width: 40, alignment: .trailing)
+                    }
+                    .monospacedDigit()
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button { sheet = .edit(e) } label: { Label("Edit", systemImage: "pencil") }
+                    Button(role: .destructive) { body_.delete(e.date) } label: { Label("Delete", systemImage: "trash") }
+                }
+                if i < recent.count - 1 { Divider().overlay(Color.tbStroke) }
+            }
+        }
+        .padding(16)
+        .background(NoopPanelSurface(cornerRadius: 22))
+    }
+
+    // MARK: Helpers
+
+    private func tile<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 2) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(NoopPanelSurface(cornerRadius: 20))
+    }
+
+    /// "Today", "Yesterday", "Sat 28".
+    private func dayName(_ key: String) -> String {
+        guard let d = TBGymStore.dayFormat.date(from: key) else { return key }
+        if Calendar.current.isDateInToday(d) { return "Today" }
+        if Calendar.current.isDateInYesterday(d) { return "Yesterday" }
+        return d.formatted(.dateTime.weekday(.abbreviated).day())
+    }
+}
+
+/// Kg and % with one decimal (body numbers move in tenths).
+func tbKg(_ v: Double) -> String { String(format: "%.1f", v) }
+
+/// Fat and lean colours on the Body screen.
+enum TBBodyColors {
+    static var fat: Color { .tbFatC }
+    static var lean: Color { .tbProteinC }
+}
+
+/// One goal gauge: where you are against the goal, and the change since the goal was set.
+struct TBGoalGauge: Identifiable {
+    let id: String
+    let title: String
+    let now: Double
+    let goal: Double
+    let start: Double?
+    let unit: String
+    let changeUnit: String
+    let since: String?
+    let color: Color
+
+    /// Lower is better when the goal is below where you are.
+    var lowerIsBetter: Bool { goal < (start ?? now) }
+
+    /// How close you are to the goal: now ÷ goal when going up, goal ÷ now when going down.
+    var fill: Double {
+        guard now > 0, goal > 0 else { return 0 }
+        return min(1, lowerIsBetter ? goal / now : now / goal)
+    }
+
+    var leftText: String {
+        let left = goal - now
+        if abs(left) < 0.05 { return "Goal reached" }
+        let verb = left < 0 ? "to lose" : "to gain"
+        return "\(tbKg(abs(left)))\(changeUnit) \(verb)"
+    }
+
+    /// "▲ 0.4 kg since 30 Nov", nil before there's a start value.
+    var sinceText: String? {
+        guard let start, let since else { return nil }
+        let d = now - start
+        if abs(d) < 0.05 { return "No change since \(since)" }
+        return "\(d > 0 ? "▲" : "▼") \(tbKg(abs(d)))\(changeUnit) since \(since)"
+    }
+
+    /// Whether the change since the start is toward the goal.
+    var movingRight: Bool {
+        guard let start else { return false }
+        return lowerIsBetter ? now < start : now > start
+    }
+}
+
+/// A half-gauge tile: the fill shows how close you are to the goal, with now → goal, what's left and the
+/// change since the goal was set.
+struct TBGoalGaugeTile: View {
+    let gauge: TBGoalGauge
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            tbCaps(gauge.title)
+            ZStack(alignment: .bottom) {
+                TBHalfArc(fraction: 1).stroke(Color.tbTrack, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                TBHalfArc(fraction: gauge.fill).stroke(gauge.color, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                VStack(spacing: 0) {
+                    Text(tbKg(gauge.now)).font(.system(size: 17, weight: .bold)).monospacedDigit().foregroundColor(.tbText)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    Text("→ \(tbKg(gauge.goal))\(gauge.unit)").font(.system(size: 10)).monospacedDigit().foregroundColor(.tbMuted)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                }
+            }
+            .aspectRatio(1.7, contentMode: .fit)
+            .padding(.horizontal, 2)
+            .padding(.top, 2)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(gauge.title) \(tbKg(gauge.now)), goal \(tbKg(gauge.goal)), \(Int((gauge.fill * 100).rounded())) percent of the way")
+            Text(gauge.leftText).font(.caption).monospacedDigit().foregroundColor(gauge.color)
+                .lineLimit(1).minimumScaleFactor(0.75)
+            if let s = gauge.sinceText {
+                Text(s).font(.caption2).monospacedDigit().foregroundColor(gauge.movingRight ? .tbProteinC : .tbMuted)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(NoopPanelSurface(cornerRadius: 20))
+    }
+}
+
+/// The top half of a circle, drawn left to right up to `fraction`, inset for a stroke.
+struct TBHalfArc: Shape {
+    var fraction: Double
+
+    func path(in rect: CGRect) -> Path {
+        let inset: CGFloat = 5
+        let r = min(rect.width / 2, rect.height) - inset
+        let center = CGPoint(x: rect.midX, y: rect.maxY - inset)
+        var p = Path()
+        let f = min(max(fraction, 0), 1)
+        guard f > 0 else { return p }
+        // From the left end over the top (y grows downwards, so angles past π go up).
+        let steps = max(2, Int(48 * f))
+        for i in 0...steps {
+            let a = Double.pi + Double.pi * f * Double(i) / Double(steps)
+            let pt = CGPoint(x: center.x + r * CGFloat(cos(a)), y: center.y + r * CGFloat(sin(a)))
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+        }
+        return p
+    }
 }
 
 struct TBWeighInView: View {
@@ -405,7 +664,8 @@ struct TBBodyGoalView: View {
 
 // MARK: - Plan and weekly review
 
-/// The body goal's phase and the daily targets it sets, with a button to use them when they're not in use.
+/// The body goal's phase and the daily targets it sets, as three tiles, with a button to use them when
+/// they're not in use.
 struct TBGoalPlanCard: View {
     @Environment(TBBodyStore.self) private var body_
     let plan: TBGoalPlan
@@ -416,40 +676,50 @@ struct TBGoalPlanCard: View {
         let deficit = body_.planOverride ?? plan.deficit
         let protein = goalProtein
         let inUse = TBEnergyTarget.isFromGoal && abs(TBCalorieStore.shared.proteinGoal - protein) < 1
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(plan.phase.title).font(.headline)
-                Text(plan.phase.blurb).font(.footnote).foregroundColor(.tbMuted)
-            }
-            HStack(alignment: .top) {
-                TBStat(label: "Calories", value: tbDeficitText(deficit),
-                       sub: typicalBurn.map { "≈ \(tbFmt0($0 - deficit)) kcal/day" }, color: .tbGold, size: 18)
-                TBStat(label: "Protein", value: "\(tbFmt0(protein)) g", sub: "per day", color: .tbProteinC, size: 18)
-                TBStat(label: "Time", value: plan.etaWeeks.map(tbEtaText) ?? "—",
-                       sub: plan.phase == .recomp ? "Muscle sets the pace" : "At a steady pace", size: 18)
+        VStack(alignment: .leading, spacing: 8) {
+            tbCaps("Plan · \(plan.phase.title)").padding(.horizontal, 4)
+            HStack(alignment: .top, spacing: 8) {
+                tile("Calories", deficit == 0 ? "At burn" : tbFmt0(abs(deficit)), .tbGold,
+                     deficit == 0 ? "maintain" : deficit > 0 ? "under burn" : "over burn",
+                     typicalBurn.map { "≈ \(tbFmt0($0 - deficit))/day" })
+                tile("Protein", "\(tbFmt0(protein)) g", .tbProteinC, "per day", nil)
+                tile("Time", plan.etaWeeks.map(tbEtaText) ?? "—", .tbText,
+                     plan.phase == .recomp ? "muscle sets pace" : plan.phase == .maintain ? "hold steady" : "at a steady pace", nil)
             }
             if body_.planOverride != nil {
                 HStack {
-                    Label("Adjusted by weekly review", systemImage: "sparkles").font(.caption).foregroundColor(.tbMuted)
+                    Label("Adjusted by weekly review", systemImage: "sparkles")
                     Spacer()
-                    Button("Reset") { body_.planOverride = nil }.font(.caption)
+                    Button("Reset") { body_.planOverride = nil }.foregroundColor(.tbGold)
                 }
+                .font(.caption).foregroundColor(.tbMuted).padding(.horizontal, 4)
             }
-            if !inUse {
+            if inUse {
+                Label("In use on the Calories screen", systemImage: "checkmark.circle")
+                    .font(.caption).foregroundColor(.tbMuted).padding(.horizontal, 4)
+            } else {
                 Button {
                     TBEnergyTarget.fromGoal = true
                     TBCalorieStore.shared.proteinGoal = protein
                     refresh += 1
-                } label: {
-                    Text("Use these targets").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.tbGold)
-                .foregroundStyle(Color.tbOnGold)
+                } label: { Text("Use these targets").frame(maxWidth: .infinity) }
+                    .buttonStyle(TBPillButtonStyle(prominent: true))
             }
         }
-        .padding(.vertical, 6)
         .id(refresh)
+    }
+
+    private func tile(_ title: String, _ value: String, _ color: Color, _ sub: String, _ sub2: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            tbCaps(title)
+            Text(value).font(.system(size: 18, weight: .bold)).monospacedDigit().foregroundColor(color)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            Text(sub).font(.caption).foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8)
+            if let sub2 { Text(sub2).font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(NoopPanelSurface(cornerRadius: 20))
     }
 
     /// The applied review's protein while its calorie target is in use, else the plan's.
