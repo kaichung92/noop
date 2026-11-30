@@ -281,34 +281,73 @@ final class TBGoalReviewer {
     }
 
     static func prompt(data: TBEnergyData, plan: TBGoalPlan, today: String) -> String {
+        var lines = dataLines(data: data, plan: plan, today: today)
+        if let last = data.bodyStore.reviews.last {
+            lines.append("")
+            lines.append("Your previous review (\(last.date)): \(last.verdictTitle). \(last.summary) "
+                         + "Recommended \(last.deficit.map { tbFmt0($0) } ?? "-") kcal/day under burn, "
+                         + "\(last.protein.map { tbFmt0($0) } ?? "-") g protein; "
+                         + (last.applied == true ? "they applied it." : "they didn't apply it."))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// The goal, targets, today so far, and the last four weeks of weigh-ins, food, burn and gym sessions,
+    /// one fact per line. Shared by the weekly review and Coach's context.
+    static func dataLines(data: TBEnergyData, plan: TBGoalPlan?, today: String) -> [String] {
         let body = data.bodyStore
         let food = data.food
         var lines: [String] = []
         lines.append("Today is \(weekday(today)) \(today).")
 
         // Goal and where they are.
-        var goal = "Goal: \(f1(plan.weightGoal)) kg"
-        if let gf = plan.fatGoal {
-            let fm = plan.weightGoal * gf / 100
-            goal += " at \(f1(gf))% body fat (fat mass \(f1(fm)) kg, lean mass \(f1(plan.weightGoal - fm)) kg)"
+        if let plan {
+            var goal = "Goal: \(f1(plan.weightGoal)) kg"
+            if let gf = plan.fatGoal {
+                let fm = plan.weightGoal * gf / 100
+                goal += " at \(f1(gf))% body fat (fat mass \(f1(fm)) kg, lean mass \(f1(plan.weightGoal - fm)) kg)"
+            }
+            lines.append(goal)
+        } else {
+            lines.append("Goal: none set.")
         }
-        lines.append(goal)
-        var now = "Now (7-day averages): \(f1(plan.weightNow)) kg"
-        if let f = plan.fatNow {
-            let fm = plan.weightNow * f / 100
-            now += ", \(f1(f))% body fat (fat mass \(f1(fm)) kg, lean mass \(f1(plan.weightNow - fm)) kg)"
+        if let w = body.currentWeight {
+            var now = "Now (7-day averages): \(f1(w)) kg"
+            if let f = body.currentFat {
+                let fm = w * f / 100
+                now += ", \(f1(f))% body fat (fat mass \(f1(fm)) kg, lean mass \(f1(w - fm)) kg)"
+            }
+            lines.append(now)
         }
-        lines.append(now)
         if let t = TBBodyStore.trendPerWeek(body.entries) {
             lines.append("Weight trend over the last 4 weeks: \(String(format: "%+.2f", t)) kg/week")
         }
-        lines.append("Starting plan: \(plan.phase.title), \(tbFmt0(plan.deficit)) kcal/day under burn, protein \(tbFmt0(plan.protein)) g/day"
-                     + (plan.etaWeeks.map { ", about \(Int($0.rounded())) weeks" } ?? ""))
+        if let plan {
+            lines.append("Starting plan: \(plan.phase.title), \(tbFmt0(plan.deficit)) kcal/day under burn, protein \(tbFmt0(plan.protein)) g/day"
+                         + (plan.etaWeeks.map { ", about \(Int($0.rounded())) weeks" } ?? ""))
+        }
         lines.append("Targets in use now: \(tbFmt0(TBEnergyTarget.deficit)) kcal/day under burn, protein \(tbFmt0(food.proteinGoal)) g/day")
 
         let cal = data.calibration()
         if cal.isActive, let observed = cal.observedBurn {
             lines.append("Burn implied by intake and the weight trend: \(tbFmt0(observed)) kcal/day vs the strap's \(tbFmt0(cal.strapBurn)); the app already scales the strap's burn by \(String(format: "%+.0f%%", (cal.factor - 1) * 100)).")
+        }
+
+        // Today so far.
+        let now = data.today()
+        let todayLog = food.logs[today] ?? []
+        let todayProtein = todayLog.reduce(0) { $0 + ($1.protein ?? 0) }
+        var todayLine = "Today so far: \(tbFmt0(now.inKcal ?? 0)) kcal eaten, \(tbFmt0(todayProtein)) g protein"
+        if now.source != .none {
+            todayLine += ", \(tbFmt0(now.outKcal)) kcal burned so far"
+            let left = data.targetBurn(now, calibration: cal) - TBEnergyTarget.deficit - (now.inKcal ?? 0)
+            todayLine += left >= 0 ? ", about \(tbFmt0(left)) kcal left today" : ", \(tbFmt0(-left)) kcal over today's target"
+        }
+        lines.append(todayLine)
+        if !todayLog.isEmpty {
+            lines.append("Logged today: " + todayLog.map { e in
+                "\(e.name) (\(tbFmt0(e.kcal)) kcal\(e.protein.map { ", \(tbFmt0($0)) g protein" } ?? ""))"
+            }.joined(separator: "; "))
         }
 
         // Weigh-ins.
@@ -335,7 +374,7 @@ final class TBGoalReviewer {
 
         // Gym.
         lines.append("")
-        lines.append("Gym sessions, last \(window) days:")
+        lines.append("Gym sessions, last \(window) days (exercise, sets, top set):")
         let gym = TBGymStore.shared.workouts
             .filter { (t - window...t).contains(TBBodyStore.dayNumber($0.key)) && !$0.value.isEmpty }
             .sorted { $0.key < $1.key }
@@ -344,20 +383,17 @@ final class TBGoalReviewer {
             let sets = lifts.reduce(0) { $0 + $1.sets.count }
             let cardio = logs.reduce(0.0) { $0 + $1.cardio.reduce(0) { $0 + $1.minutes } }
             var s = "\(weekday(day)) \(day): "
-            if !lifts.isEmpty { s += "\(lifts.map(\.name).joined(separator: ", ")) (\(sets) sets)" }
+            if !lifts.isEmpty {
+                s += lifts.map { l -> String in
+                    let top = l.sets.max { ($0.weight, $0.reps) < ($1.weight, $1.reps) }
+                    return "\(l.name) \(l.sets.count)×" + (top.map { " (top \(tbNum($0.weight)) kg × \($0.reps))" } ?? "")
+                }.joined(separator: ", ") + " — \(sets) sets"
+            }
             if cardio > 0 { s += (lifts.isEmpty ? "" : "; ") + "\(tbFmt0(cardio)) min cardio" }
             lines.append(s)
         }
         if gym.isEmpty { lines.append("none logged") }
-
-        if let last = body.reviews.last {
-            lines.append("")
-            lines.append("Your previous review (\(last.date)): \(last.verdictTitle). \(last.summary) "
-                         + "Recommended \(last.deficit.map { tbFmt0($0) } ?? "-") kcal/day under burn, "
-                         + "\(last.protein.map { tbFmt0($0) } ?? "-") g protein; "
-                         + (last.applied == true ? "they applied it." : "they didn't apply it."))
-        }
-        return lines.joined(separator: "\n")
+        return lines
     }
 
     static func parse(_ o: [String: Any], date: String) -> TBGoalReview {

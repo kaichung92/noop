@@ -54,6 +54,7 @@ struct StrandiOSApp: App {
     init() {
         // Toolbox (fork): food / gym / body data rides NOOP's full backup.
         TBBackupHook.register()
+        TBCoachHook.register()
         // #1008: pin the pre-change Overnight-only default for existing installs before
         // anything reads it. Idempotent; a no-op on fresh installs and after the first launch.
         PuffinExperiment.migrateContinuousHrvOvernightDefault()

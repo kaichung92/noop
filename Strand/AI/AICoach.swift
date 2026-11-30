@@ -353,7 +353,7 @@ final class AICoachEngine: ObservableObject {
         let systemPromptTokens = systemPrompt.count / 4
         // The data context is typically ~2000-4000 chars depending on the user's data.
         // Use a conservative estimate of 3000 chars (750 tokens) when consent is on.
-        let contextTokens = dataConsent ? 750 : 50
+        let contextTokens = dataConsent ? 750 + CoachContextExtras.estimatedTokens() : 50
         // History tokens: sum of all message texts in the windowed history.
         let historyTokens = windowedMessages().reduce(0) { $0 + $1.text.count / 4 }
         let draftTokens = draft.count / 4
@@ -961,6 +961,7 @@ final class AICoachEngine: ObservableObject {
         // with consent on), so it rides the SAME consent + text-only channel as the HRV/RHR summary, a
         // derived number, never raw R-R egress. Omitted when there aren't enough clean beats yet.
         if let line = await stressIndexLine() { ctx += "\n\n" + line }
+        if let extra = CoachContextExtras.block(), !extra.isEmpty { ctx += "\n\n" + extra }
         if includeOnDeviceSignals {
             let block = await onDeviceSignalsBlock()
             if !block.isEmpty { ctx += "\n\n" + block }
