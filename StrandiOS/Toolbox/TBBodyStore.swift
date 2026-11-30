@@ -24,6 +24,11 @@ final class TBBodyStore {
     /// Goal weight and goal body fat %. Either or both.
     var goalWeight: Double? = nil { didSet { save() } }
     var goalFat: Double? = nil { didSet { save() } }
+    /// Calories under burn from an applied weekly review, used instead of the plan's own. Cleared when
+    /// the goal changes.
+    var planOverride: Double? = nil { didSet { save() } }
+    /// Weekly AI reviews, newest last.
+    var reviews: [TBGoalReview] = [] { didSet { save() } }
 
     @ObservationIgnored private var loading = false
 
@@ -31,6 +36,8 @@ final class TBBodyStore {
         var entries: [TBBodyEntry]?
         var goalWeight: Double?
         var goalFat: Double?
+        var planOverride: Double?
+        var reviews: [TBGoalReview]?
     }
 
     static var fileURL: URL {
@@ -53,17 +60,21 @@ final class TBBodyStore {
             let have = Set(entries.map(\.date))
             entries = (entries + (s.entries ?? []).filter { !have.contains($0.date) }).sorted { $0.date < $1.date }
             if goalWeight == nil && goalFat == nil { goalWeight = s.goalWeight; goalFat = s.goalFat }
+            if reviews.isEmpty { reviews = s.reviews ?? [] }
         } else {
             entries = (s.entries ?? []).sorted { $0.date < $1.date }
             goalWeight = s.goalWeight
             goalFat = s.goalFat
+            planOverride = s.planOverride
+            reviews = s.reviews ?? []
         }
         return true
     }
 
     private func save() {
         guard !loading else { return }
-        let s = Snapshot(entries: entries, goalWeight: goalWeight, goalFat: goalFat)
+        let s = Snapshot(entries: entries, goalWeight: goalWeight, goalFat: goalFat,
+                         planOverride: planOverride, reviews: reviews.isEmpty ? nil : reviews)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.fileURL, options: .atomic) }
     }
 
@@ -100,9 +111,22 @@ final class TBBodyStore {
         loading = true
         goalWeight = weight
         goalFat = fat
+        planOverride = nil
         loading = false
         save()
     }
+
+    /// 7-day average weight and body fat at the latest weigh-in.
+    var currentWeight: Double? { Self.rollingAverage(entries) { $0.weight }.last ?? nil }
+    var currentFat: Double? { Self.rollingAverage(entries.filter { $0.fat != nil }) { $0.fat }.last ?? nil }
+
+    /// The plan toward the goal from where you are now. Nil without a goal or a weigh-in.
+    var plan: TBGoalPlan? {
+        TBGoalPlan.make(weight: currentWeight, fat: currentFat, goalWeight: goalWeight, goalFat: goalFat)
+    }
+
+    /// Calories under burn the body goal asks for: an applied review's, else the plan's.
+    var goalDeficit: Double? { plan.map { planOverride ?? $0.deficit } }
 
     // ── Maths ──
 

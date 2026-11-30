@@ -254,21 +254,40 @@ struct TBRecipeView: View {
 struct TBGoalsView: View {
     @Environment(TBCalorieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var deficit = TBEnergyTarget.deficit
+    @State private var fromGoal = TBEnergyTarget.fromGoal
+    @State private var deficit = TBEnergyTarget.manualDeficit
     @State private var protein = ""
     @State private var sugar = ""
 
+    private var bodyStore: TBBodyStore { TBBodyStore.shared }
+
     var body: some View {
+        let plan = bodyStore.plan
         NavigationStack {
             Form {
                 Section {
-                    Picker("Calories", selection: $deficit) {
-                        ForEach(TBEnergyTarget.options) { Text($0.label).tag($0.deficit) }
+                    if let plan {
+                        Toggle(isOn: $fromGoal) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Follow body goal")
+                                Text("\(plan.phase.title) · \(tbDeficitText(bodyStore.goalDeficit ?? plan.deficit))")
+                                    .font(.caption).foregroundColor(.tbMuted)
+                            }
+                        }
+                        .tint(.tbGold)
+                    }
+                    if !fromGoal || plan == nil {
+                        Picker("Calories", selection: $deficit) {
+                            ForEach(TBEnergyTarget.options) { Text($0.label).tag($0.deficit) }
+                        }
                     }
                 }
                 .listRowBackground(Color.tbCard)
                 Section {
                     TBNumberRow(title: "Protein", value: $protein, unit: "g")
+                    if fromGoal, let plan, tbParse(protein) != plan.protein {
+                        Button("Use goal protein (\(tbFmt0(plan.protein)) g)") { protein = tbNum(plan.protein) }
+                    }
                     TBNumberRow(title: "Sugar limit", value: $sugar, unit: "g")
                 }
                 .listRowBackground(Color.tbCard)
@@ -281,7 +300,8 @@ struct TBGoalsView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        TBEnergyTarget.deficit = deficit
+                        TBEnergyTarget.fromGoal = fromGoal
+                        TBEnergyTarget.manualDeficit = deficit
                         if let v = tbParse(protein), v > 0 { store.proteinGoal = v }
                         if let v = tbParse(sugar), v > 0 { store.sugarLimit = v }
                         dismiss()

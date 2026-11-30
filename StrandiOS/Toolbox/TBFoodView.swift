@@ -92,6 +92,7 @@ struct TBFoodView: View {
         }
         .onAppear {
             store.syncAllToNOOPOnce(); bodyStore.syncWeightToNOOP()
+            deficit = TBEnergyTarget.deficit  // the body goal may have changed on another screen
             if let initialSheet, !openedInitial {
                 openedInitial = true
                 // Let the screen finish appearing; a sheet presented during that is dropped.
@@ -317,12 +318,20 @@ struct TBFoodView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// A short tag when the weight trend has moved the target; nothing otherwise.
+    /// Where the target comes from (the body goal), and a tag when the weight trend has moved it.
     @ViewBuilder
     private func calibrationNote(_ cal: TBCalibration) -> some View {
-        if cal.isActive {
-            Label("\(String(format: "%+.0f%%", (cal.factor - 1) * 100)) from weight trend", systemImage: "scalemass")
-                .font(.caption).foregroundColor(.tbMuted)
+        let goal = TBEnergyTarget.isFromGoal ? TBBodyStore.shared.plan : nil
+        if goal != nil || cal.isActive {
+            HStack(spacing: 12) {
+                if let goal {
+                    Label("\(goal.phase.title) · \(tbDeficitText(deficit))", systemImage: "target")
+                }
+                if cal.isActive {
+                    Label("\(String(format: "%+.0f%%", (cal.factor - 1) * 100)) from weight trend", systemImage: "scalemass")
+                }
+            }
+            .font(.caption).foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 

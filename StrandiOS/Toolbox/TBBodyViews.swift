@@ -49,6 +49,13 @@ struct TBBodyView: View {
             Section { summary }
                 .listRowBackground(Color.tbCard)
 
+            if let plan = body_.plan {
+                Section { TBGoalPlanCard(plan: plan) } header: { Text("Plan") }
+                    .listRowBackground(Color.tbCard)
+                Section { TBGoalReviewCard() } header: { Text("Weekly review") }
+                    .listRowBackground(Color.tbCard)
+            }
+
             Section {
                 if entries.isEmpty {
                     Text("No weigh-ins yet.").foregroundColor(.tbMuted)
@@ -84,6 +91,7 @@ struct TBBodyView: View {
             .accessibilityLabel("Log weigh-in")
         }
         .navigationTitle("Body")
+        .task { TBGoalReviewer.shared.runIfDue() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { sheet = .importData } label: { Image(systemName: "square.and.arrow.down") }
@@ -120,8 +128,9 @@ struct TBBodyView: View {
                        sub: trend == nil ? "Needs 6+ weigh-ins over 2+ weeks" : "From the last 4 weeks", size: 18)
                 Button { sheet = .goal } label: {
                     HStack(alignment: .top, spacing: 4) {
-                        TBStat(label: "Goal", value: target.map { "\(tbFmt1($0)) kg" } ?? "Set goal",
-                               sub: target == nil ? nil : goalSub(latestAvg, target, trend),
+                        TBStat(label: "Goal", value: target.map { w in "\(tbFmt1(w)) kg" + (body_.goalFat.map { " · \(tbNum($0))%" } ?? "") } ?? "Set goal",
+                               sub: target == nil ? nil
+                                   : body_.plan?.phase == .recomp ? "Same weight, less fat" : goalSub(latestAvg, target, trend),
                                color: target == nil ? .tbGold : .tbText, size: 18)
                         Image(systemName: "pencil").font(.caption).foregroundColor(.tbMuted).padding(.top, 2)
                     }
@@ -391,5 +400,191 @@ struct TBBodyGoalView: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Plan and weekly review
+
+/// The body goal's phase and the daily targets it sets, with a button to use them when they're not in use.
+struct TBGoalPlanCard: View {
+    @Environment(TBBodyStore.self) private var body_
+    let plan: TBGoalPlan
+    /// Bumped after "Use these targets" so the in-use check re-reads UserDefaults.
+    @State private var refresh = 0
+
+    var body: some View {
+        let deficit = body_.planOverride ?? plan.deficit
+        let protein = goalProtein
+        let inUse = TBEnergyTarget.isFromGoal && abs(TBCalorieStore.shared.proteinGoal - protein) < 1
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(plan.phase.title).font(.headline)
+                Text(plan.phase.blurb).font(.footnote).foregroundColor(.tbMuted)
+            }
+            HStack(alignment: .top) {
+                TBStat(label: "Calories", value: tbDeficitText(deficit),
+                       sub: typicalBurn.map { "≈ \(tbFmt0($0 - deficit)) kcal/day" }, color: .tbGold, size: 18)
+                TBStat(label: "Protein", value: "\(tbFmt0(protein)) g", sub: "per day", color: .tbProteinC, size: 18)
+                TBStat(label: "Time", value: plan.etaWeeks.map(tbEtaText) ?? "—",
+                       sub: plan.phase == .recomp ? "Muscle sets the pace" : "At a steady pace", size: 18)
+            }
+            if body_.planOverride != nil {
+                HStack {
+                    Label("Adjusted by weekly review", systemImage: "sparkles").font(.caption).foregroundColor(.tbMuted)
+                    Spacer()
+                    Button("Reset") { body_.planOverride = nil }.font(.caption)
+                }
+            }
+            if !inUse {
+                Button {
+                    TBEnergyTarget.fromGoal = true
+                    TBCalorieStore.shared.proteinGoal = protein
+                    refresh += 1
+                } label: {
+                    Text("Use these targets").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.tbGold)
+                .foregroundStyle(Color.tbOnGold)
+            }
+        }
+        .padding(.vertical, 6)
+        .id(refresh)
+    }
+
+    /// The applied review's protein while its calorie target is in use, else the plan's.
+    private var goalProtein: Double {
+        if body_.planOverride != nil, let p = body_.reviews.last(where: { $0.applied == true })?.protein { return p }
+        return plan.protein
+    }
+
+    /// NOOP's average daily burn over the last 7 completed days, with the weight-trend correction.
+    private var typicalBurn: Double? {
+        guard let app = AppModel.shared else { return nil }
+        let data = TBEnergyData(repo: app.repo, profile: app.profile, food: TBCalorieStore.shared, bodyStore: body_)
+        let days = data.days(8).filter { !$0.isToday && $0.source != .none }
+        guard days.count >= 3 else { return nil }
+        return days.reduce(0) { $0 + $1.outKcal } / Double(days.count) * data.calibration().factor
+    }
+}
+
+/// The latest weekly review: verdict, summary, actions and the targets it recommends.
+struct TBGoalReviewCard: View {
+    @Environment(TBBodyStore.self) private var body_
+    private var reviewer: TBGoalReviewer { TBGoalReviewer.shared }
+
+    var body: some View {
+        let today = TBDay.todayKey()
+        VStack(alignment: .leading, spacing: 12) {
+            if let r = body_.reviews.last {
+                review(r)
+            } else if !reviewer.running {
+                Text(TBAPIKeyStore.effectiveKey == nil ? "Needs an Anthropic API key (Calories → AI settings)."
+                     : reviewer.weighIns(body_, today: today) < TBGoalReviewer.minWeighIns
+                        ? "Runs weekly once you have \(TBGoalReviewer.minWeighIns) weigh-ins this month."
+                        : "No review yet.")
+                    .font(.footnote).foregroundColor(.tbMuted)
+            }
+            if let e = reviewer.error {
+                Text(e).font(.footnote).foregroundColor(.tbLossRed)
+            }
+            HStack {
+                Button {
+                    Task { await reviewer.run() }
+                } label: {
+                    if reviewer.running {
+                        HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Reviewing…") }
+                    } else {
+                        Label("Review now", systemImage: "sparkles")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(reviewer.running || TBAPIKeyStore.effectiveKey == nil)
+                Spacer()
+                let wait = reviewer.daysUntilDue(body_, today: today)
+                if !body_.reviews.isEmpty && wait > 0 {
+                    Text("Next in \(wait) day\(wait == 1 ? "" : "s")").font(.caption).foregroundColor(.tbMuted)
+                }
+            }
+            let past = Array(body_.reviews.dropLast().reversed())
+            if !past.isEmpty {
+                DisclosureGroup("Past reviews (\(past.count))") {
+                    ForEach(past) { r in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(tbShortDay(r.date)).font(.subheadline.weight(.semibold))
+                                verdictChip(r)
+                            }
+                            Text(r.summary).font(.footnote).foregroundColor(.tbMuted)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+                .font(.subheadline)
+                .tint(.tbMuted)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder
+    private func review(_ r: TBGoalReview) -> some View {
+        HStack {
+            Text(tbShortDay(r.date)).font(.subheadline.weight(.semibold))
+            verdictChip(r)
+            Spacer()
+            if let eta = r.etaWeeks, eta > 0 {
+                Text("Goal \(tbEtaText(eta))").font(.caption).foregroundColor(.tbMuted)
+            }
+        }
+        if !r.summary.isEmpty { Text(r.summary).font(.subheadline) }
+        if !r.actions.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(r.actions.enumerated()), id: \.offset) { _, a in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "checkmark.circle").font(.caption).foregroundColor(.tbGold)
+                        Text(a).font(.footnote)
+                    }
+                }
+            }
+        }
+        if r.deficit != nil || r.protein != nil {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("RECOMMENDED").font(.system(size: 10.5, weight: .medium)).tracking(0.7).foregroundColor(.tbMuted)
+                    Text([r.deficit.map(tbDeficitText), r.protein.map { "\(tbFmt0($0)) g protein" }]
+                            .compactMap { $0 }.joined(separator: " · "))
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                }
+                Spacer()
+                if isInUse(r) {
+                    Label("In use", systemImage: "checkmark").font(.caption).foregroundColor(.tbProteinC)
+                } else {
+                    Button("Apply") { reviewer.apply(r) }
+                        .buttonStyle(.borderedProminent).tint(.tbGold).foregroundStyle(Color.tbOnGold)
+                }
+            }
+        }
+    }
+
+    /// True when the review's targets are the ones in use.
+    private func isInUse(_ r: TBGoalReview) -> Bool {
+        let d = r.deficit.map { abs(TBEnergyTarget.deficit - $0) < 1 && TBEnergyTarget.isFromGoal } ?? true
+        let p = r.protein.map { abs(TBCalorieStore.shared.proteinGoal - $0) < 1 } ?? true
+        return d && p
+    }
+
+    private func verdictChip(_ r: TBGoalReview) -> some View {
+        let color: Color = switch r.verdict {
+        case "on_track": .tbProteinC
+        case "too_fast", "too_slow": .tbFatC
+        case "stalled", "off_track": .tbLossRed
+        default: .tbMuted
+        }
+        return Text(r.verdictTitle)
+            .font(.caption.weight(.semibold))
+            .foregroundColor(color)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(color.opacity(0.15)))
     }
 }

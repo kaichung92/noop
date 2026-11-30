@@ -87,6 +87,88 @@ enum TBAPIKeyStore {
 
 // MARK: - Estimator
 
+/// One request to Anthropic's Messages API with a tool for the answer.
+enum TBAnthropic {
+    /// Sends one user turn and returns the tool's input. The tool isn't forced (newer models reject a forced
+    /// tool_choice), so the prompt asks for it and a plain-text JSON answer containing `requiredKey` is
+    /// accepted as a fallback.
+    static func call(apiKey: String, model: TBAIModel, system: String, tool: String, toolDescription: String,
+                     schema: [String: Any], content: [[String: Any]], requiredKey: String, maxTokens: Int = 4096,
+                     what: String, refusal: String) async throws -> [String: Any] {
+        let body: [String: Any] = [
+            "model": model.rawValue,
+            "max_tokens": maxTokens,
+            "system": system,
+            "tools": [["name": tool, "description": toolDescription, "input_schema": schema] as [String: Any]],
+            "messages": [["role": "user", "content": content] as [String: Any]],
+        ]
+
+        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 120
+        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let reply: (Data, URLResponse)
+        do {
+            reply = try await URLSession.shared.data(for: req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw TBEstimateError(message: "Couldn't reach Anthropic. Check your internet connection.")
+        }
+
+        let (data, response) = reply
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard status == 200 else {
+            let apiMessage = ((json?["error"] as? [String: Any])?["message"] as? String) ?? ""
+            switch status {
+            case 401: throw TBEstimateError(message: "Your API key was rejected. Check it in Food → AI settings.")
+            case 403: throw TBEstimateError(message: "This API key doesn't have access to \(model.label). Try another model in AI settings.")
+            case 404: throw TBEstimateError(message: "\(model.label) wasn't found for this key. Try another model in AI settings.")
+            case 429: throw TBEstimateError(message: "Too many requests right now. Wait a minute and try again.")
+            case 400:
+                let lower = apiMessage.lowercased()
+                if lower.contains("credit") || lower.contains("billing") {
+                    throw TBEstimateError(message: "Your Anthropic account is out of credit. Add some in the Anthropic console.")
+                }
+                throw TBEstimateError(message: "The request was rejected: \(apiMessage)")
+            case 500...599: throw TBEstimateError(message: "Anthropic's servers had a problem. Try again shortly.")
+            default: throw TBEstimateError(message: "Anthropic returned an error (\(status)) \(apiMessage)")
+            }
+        }
+
+        if (json?["stop_reason"] as? String) == "refusal" { throw TBEstimateError(message: refusal) }
+        let blocks = json?["content"] as? [[String: Any]] ?? []
+        if let input = blocks.first(where: { ($0["type"] as? String) == "tool_use" })?["input"] as? [String: Any] {
+            return input
+        }
+        let text = blocks.compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }
+            .joined(separator: "\n")
+        if let obj = jsonObject(in: text), obj[requiredKey] != nil { return obj }
+        let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        throw TBEstimateError(message: said.isEmpty ? "Couldn't read Claude's answer. Try again."
+                                                    : "Claude didn't give \(what): \(said.prefix(300))")
+    }
+
+    /// The outermost `{…}` in `text` parsed as a JSON object, if there is one.
+    private static func jsonObject(in text: String) -> [String: Any]? {
+        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
+              let data = String(text[start...end]).data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    static func number(_ v: Any?) -> Double? {
+        if let d = v as? Double { return d }
+        if let n = v as? NSNumber { return n.doubleValue }
+        if let s = v as? String { return Double(s) }
+        return nil
+    }
+}
+
 struct TBItemEstimate: Identifiable, Hashable {
     let id = UUID()
     var name: String
@@ -194,86 +276,15 @@ enum TBPhotoEstimator {
         }
         content.append(["type": "text", "text": prompt])
 
-        let body: [String: Any] = [
-            "model": model.rawValue,
-            "max_tokens": 4096,
-            "system": system,
-            "tools": [["name": toolName,
-                       "description": "Record the itemised nutrition estimate for the meal.",
-                       "input_schema": mealSchema] as [String: Any]],
-            "messages": [["role": "user", "content": content] as [String: Any]],
-        ]
-
-        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 120
-        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let reply: (Data, URLResponse)
-        do {
-            reply = try await URLSession.shared.data(for: req)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw TBEstimateError(message: "Couldn't reach Anthropic. Check your internet connection.")
-        }
-
-        let (data, response) = reply
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        guard status == 200 else {
-            let apiMessage = ((json?["error"] as? [String: Any])?["message"] as? String) ?? ""
-            switch status {
-            case 401: throw TBEstimateError(message: "Your API key was rejected. Check it in Food → AI settings.")
-            case 403: throw TBEstimateError(message: "This API key doesn't have access to \(model.label). Try another model in AI settings.")
-            case 404: throw TBEstimateError(message: "\(model.label) wasn't found for this key. Try another model in AI settings.")
-            case 429: throw TBEstimateError(message: "Too many requests right now. Wait a minute and try again.")
-            case 400:
-                let lower = apiMessage.lowercased()
-                if lower.contains("credit") || lower.contains("billing") {
-                    throw TBEstimateError(message: "Your Anthropic account is out of credit. Add some in the Anthropic console.")
-                }
-                throw TBEstimateError(message: "The request was rejected: \(apiMessage)")
-            case 500...599: throw TBEstimateError(message: "Anthropic's servers had a problem. Try again shortly.")
-            default: throw TBEstimateError(message: "Anthropic returned an error (\(status)) \(apiMessage)")
-            }
-        }
-
-        if (json?["stop_reason"] as? String) == "refusal" {
-            throw TBEstimateError(message: "Claude couldn't do this one. Try other photos or rewording your description.")
-        }
-        let blocks = json?["content"] as? [[String: Any]] ?? []
-        // The tool isn't forced (newer models reject a forced tool_choice), so the prompt asks for it and a
-        // plain-text JSON answer is accepted as a fallback.
-        if let input = blocks.first(where: { ($0["type"] as? String) == "tool_use" })?["input"] as? [String: Any] {
-            return parseMeal(input)
-        }
-        let text = blocks.compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }
-            .joined(separator: "\n")
-        if let obj = jsonObject(in: text), obj["items"] != nil {
-            return parseMeal(obj)
-        }
-        let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        throw TBEstimateError(message: said.isEmpty ? "Couldn't read Claude's answer. Try again."
-                                                    : "Claude didn't give an estimate: \(said.prefix(300))")
+        let input = try await TBAnthropic.call(apiKey: apiKey, model: model, system: system, tool: toolName,
+                                               toolDescription: "Record the itemised nutrition estimate for the meal.",
+                                               schema: mealSchema, content: content, requiredKey: "items",
+                                               what: "an estimate",
+                                               refusal: "Claude couldn't do this one. Try other photos or rewording your description.")
+        return parseMeal(input)
     }
 
-    /// The outermost `{…}` in `text` parsed as a JSON object, if there is one.
-    private static func jsonObject(in text: String) -> [String: Any]? {
-        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
-              let data = String(text[start...end]).data(using: .utf8) else { return nil }
-        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    }
-
-    private static func number(_ v: Any?) -> Double {
-        if let d = v as? Double { return d }
-        if let n = v as? NSNumber { return n.doubleValue }
-        if let s = v as? String { return Double(s) ?? 0 }
-        return 0
-    }
+    private static func number(_ v: Any?) -> Double { TBAnthropic.number(v) ?? 0 }
 
     private static func parseMeal(_ o: [String: Any]) -> TBMealEstimate {
         let raw = o["items"] as? [[String: Any]] ?? []

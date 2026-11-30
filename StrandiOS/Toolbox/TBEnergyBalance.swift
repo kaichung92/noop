@@ -111,11 +111,24 @@ struct TBCalibration {
 /// The daily calorie target relative to burn, stored on this device.
 enum TBEnergyTarget {
     private static let key = "toolbox.energy.deficit"
-    /// Positive = deficit (lose), negative = surplus (gain).
-    static var deficit: Double {
+    private static let fromGoalKey = "toolbox.energy.fromGoal"
+    /// The calorie target picked by hand. Positive = deficit (lose), negative = surplus (gain).
+    static var manualDeficit: Double {
         get { UserDefaults.standard.object(forKey: key) as? Double ?? 550 }
         set { UserDefaults.standard.set(newValue, forKey: key) }
     }
+    /// Whether the target follows the body goal (on unless turned off).
+    static var fromGoal: Bool {
+        get { UserDefaults.standard.object(forKey: fromGoalKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: fromGoalKey) }
+    }
+    /// The target in use: the body goal's when following it and a plan can be worked out, else the manual one.
+    static var deficit: Double {
+        if fromGoal, let d = TBBodyStore.shared.goalDeficit { return d }
+        return manualDeficit
+    }
+    /// True when the target in use comes from the body goal.
+    static var isFromGoal: Bool { fromGoal && TBBodyStore.shared.goalDeficit != nil }
     struct Option: Identifiable {
         let label: String
         let deficit: Double
