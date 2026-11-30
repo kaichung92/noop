@@ -1,0 +1,395 @@
+import Foundation
+import Combine
+import Observation
+import UserNotifications
+import StrandAnalytics
+
+// MARK: - Settings
+
+/// How the rest between sets ends: by heart rate within per-exercise limits, a fixed time, or not at all.
+enum TBRestSettings {
+    enum Mode: String, CaseIterable, Identifiable {
+        case smart, s60, s90, s120, s180, off
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .smart: return "Smart · heart rate"
+            case .s60: return "60 s"
+            case .s90: return "90 s"
+            case .s120: return "2 min"
+            case .s180: return "3 min"
+            case .off: return "Off"
+            }
+        }
+        var seconds: TimeInterval? {
+            switch self {
+            case .s60: return 60
+            case .s90: return 90
+            case .s120: return 120
+            case .s180: return 180
+            case .smart, .off: return nil
+            }
+        }
+    }
+
+    private static let modeKey = "toolbox.rest.mode"
+    private static let nudgeKey = "toolbox.rest.nudge"
+    private static let notifyKey = "toolbox.rest.notify"
+
+    static var mode: Mode {
+        get { UserDefaults.standard.string(forKey: modeKey).flatMap(Mode.init(rawValue:)) ?? .smart }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: modeKey) }
+    }
+    /// A second buzz 60 s after the first if no set has been logged.
+    static var nudge: Bool {
+        get { UserDefaults.standard.object(forKey: nudgeKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: nudgeKey) }
+    }
+    /// A phone notification when the strap can't buzz.
+    static var notify: Bool {
+        get { UserDefaults.standard.object(forKey: notifyKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: notifyKey) }
+    }
+
+    /// Never before / always by, in seconds, by how heavy the exercise is (its lowest target reps).
+    static func window(repLow: Int) -> (min: TimeInterval, max: TimeInterval, label: String) {
+        if repLow <= 6 { return (120, 210, "Heavy") }
+        if repLow <= 10 { return (90, 150, "Medium") }
+        return (60, 120, "Light")
+    }
+}
+
+// MARK: - Per-set heart rate and session heart rate
+
+/// Heart rate kept with the gym log: each set's peak and the rest taken before it, and each session's
+/// average and max. Its own file (included in the backup), so gym.json stays in the Android shape.
+@Observable
+final class TBGymHRStore {
+    static let shared = TBGymHRStore()
+
+    struct SetHR: Codable, Hashable {
+        var peak: Int?
+        /// Seconds rested before this set.
+        var rest: Int?
+    }
+
+    struct SessionHR: Codable, Hashable {
+        var sum: Double = 0
+        var count: Int = 0
+        var max: Int = 0
+        var avg: Int? { count > 0 ? Int((sum / Double(count)).rounded()) : nil }
+    }
+
+    /// "date|exercise|set index" → that set's heart rate.
+    var sets: [String: SetHR] = [:] { didSet { save() } }
+    /// date → the session's heart rate.
+    var sessions: [String: SessionHR] = [:]
+
+    @ObservationIgnored private var lastSessionSave = Date.distantPast
+    @ObservationIgnored private var loading = false
+
+    private struct Snapshot: Codable {
+        var sets: [String: SetHR]?
+        var sessions: [String: SessionHR]?
+    }
+
+    static var fileURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("toolbox-gymhr.json")
+    }
+
+    init() {
+        guard let data = try? Data(contentsOf: Self.fileURL),
+              let s = try? JSONDecoder().decode(Snapshot.self, from: data) else { return }
+        loading = true
+        sets = s.sets ?? [:]
+        sessions = s.sessions ?? [:]
+        loading = false
+    }
+
+    private func save() {
+        guard !loading else { return }
+        let s = Snapshot(sets: sets, sessions: sessions)
+        if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.fileURL, options: .atomic) }
+    }
+
+    static func key(_ date: String, _ name: String, _ index: Int) -> String { "\(date)|\(name)|\(index)" }
+
+    func set(_ date: String, _ name: String, _ index: Int) -> SetHR? { sets[Self.key(date, name, index)] }
+
+    func record(_ hr: SetHR, _ date: String, _ name: String, _ index: Int) {
+        sets[Self.key(date, name, index)] = hr
+    }
+
+    /// A set was deleted: drop its entry and move the later sets of that exercise down one.
+    func removeSet(_ date: String, _ name: String, _ index: Int, count: Int) {
+        var s = sets
+        s[Self.key(date, name, index)] = nil
+        if index + 1 < count {
+            for i in (index + 1)..<count {
+                s[Self.key(date, name, i - 1)] = s[Self.key(date, name, i)]
+                s[Self.key(date, name, i)] = nil
+            }
+        }
+        sets = s
+    }
+
+    /// A heart rate reading during a running session. Written to disk at most every 30 s.
+    func addSessionSample(_ date: String, _ bpm: Int) {
+        var s = sessions[date] ?? SessionHR()
+        s.sum += Double(bpm)
+        s.count += 1
+        s.max = max(s.max, bpm)
+        sessions[date] = s
+        if Date().timeIntervalSince(lastSessionSave) > 30 {
+            lastSessionSave = Date()
+            save()
+        }
+    }
+}
+
+// MARK: - Rest coach
+
+/// Ends each rest at the right moment and buzzes the strap. After a set it notes the set's peak heart
+/// rate and sets a ready line (the higher of halfway from that peak back to resting heart rate, and 55% of
+/// max heart rate). It buzzes once heart rate has stayed at or under the line for 5 s, but never before
+/// the exercise's minimum rest, and always by its maximum. With no heart rate, or a fixed rest time, it
+/// buzzes at the time. A phone notification stands in when the strap can't buzz.
+///
+/// The strap sends heart rate about once a second while it's connected, which keeps NOOP running in the
+/// background, so the 1 s check keeps going with the phone locked.
+@MainActor @Observable
+final class TBRestCoach {
+    static let shared = TBRestCoach()
+
+    struct Rest: Equatable {
+        let exercise: String
+        let setNumber: Int
+        var start: Date
+        let minRest: TimeInterval
+        let maxRest: TimeInterval
+        /// Nil = time only (no heart rate, or a fixed rest).
+        let ready: Int?
+        let peak: Int?
+        var belowSince: Date? = nil
+        var doneAt: Date? = nil
+        var reason: String? = nil
+        var strapBuzzed = false
+        var nudged = false
+    }
+
+    struct Sample: Equatable { let at: Date; let bpm: Int }
+
+    private(set) var rest: Rest?
+    /// Readings from the last two hours.
+    private(set) var samples: [Sample] = []
+
+    @ObservationIgnored private var subscription: AnyCancellable?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var lastSetAt: Date?
+    @ObservationIgnored private var askedForNotifications = false
+    private static let notificationID = "toolbox.rest.ready"
+
+    /// The strap's current heart rate (nil while it can't read one).
+    var heartRate: Int? {
+        guard let v = AppModel.shared?.live.heartRate, v > 30, v < 240 else { return nil }
+        return v
+    }
+
+    /// Starts listening to the strap's heart rate. Safe to call repeatedly.
+    func attach() {
+        if subscription == nil, let live = AppModel.shared?.live {
+            subscription = live.$heartRate
+                .receive(on: RunLoop.main)
+                .sink { [weak self] v in MainActor.assumeIsolated { self?.onSample(v) } }
+        }
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tick() }
+            }
+        }
+    }
+
+    /// The strap publishes heart rate only when it changes, so readings are taken once a second from the
+    /// current value (on the timer, and on each change), not from the changes alone.
+    private func onSample(_ v: Int?) { tick() }
+
+    private func record(_ now: Date) {
+        guard let v = heartRate else { return }
+        if let last = samples.last, now.timeIntervalSince(last.at) < 0.9 { return }
+        samples.append(Sample(at: now, bpm: v))
+        if let first = samples.first, now.timeIntervalSince(first.at) > 7_260 {
+            samples.removeAll { now.timeIntervalSince($0.at) > 7_200 }
+        }
+        let today = TBGymStore.key(now)
+        if TBSessionTimer.running(today, now: now) { TBGymHRStore.shared.addSessionSample(today, v) }
+    }
+
+    // MARK: Sets
+
+    /// A set was logged today: record its peak and the rest before it, and start the next rest.
+    func setLogged(exercise: String, setIndex: Int, repLow: Int) {
+        attach()
+        let now = Date()
+        let today = TBGymStore.key(now)
+        let windowStart = max(lastSetAt ?? .distantPast, now.addingTimeInterval(-180))
+        let peak = samples.filter { $0.at >= windowStart }.map(\.bpm).max()
+        let restBefore = rest.map { Int(now.timeIntervalSince($0.start)) }.flatMap { $0 <= 900 ? $0 : nil }
+        if peak != nil || restBefore != nil {
+            TBGymHRStore.shared.record(.init(peak: peak, rest: restBefore), today, exercise, setIndex)
+        }
+        lastSetAt = now
+        cancelNotification()
+
+        let mode = TBRestSettings.mode
+        guard mode != .off else { rest = nil; return }
+        let w = TBRestSettings.window(repLow: repLow)
+        let fixed = mode.seconds
+        let ready: Int? = fixed == nil ? peak.map { readyLine(peak: $0) } : nil
+        rest = Rest(exercise: exercise, setNumber: setIndex + 1, start: now,
+                    minRest: fixed ?? w.min, maxRest: fixed ?? w.max, ready: ready, peak: peak)
+        scheduleNotification(at: now.addingTimeInterval(fixed ?? w.max))
+    }
+
+    /// The higher of halfway from `peak` back to resting heart rate, and 55% of max heart rate.
+    func readyLine(peak: Int) -> Int {
+        let app = AppModel.shared
+        let resting = app.map { Self.restingHR(Array($0.repo.days.suffix(14).compactMap(\.restingHr))) } ?? 60
+        let hrMax = Double(app?.profile.hrMax ?? 185)
+        let halfway = resting + 0.5 * (Double(peak) - resting)
+        return Int(max(halfway, 0.55 * hrMax).rounded())
+    }
+
+    /// The average resting heart rate of the last 7 days with one, or 60.
+    private static func restingHR(_ recent: [Int]) -> Double {
+        let vals = recent.suffix(7)
+        return vals.isEmpty ? 60 : Double(vals.reduce(0, +)) / Double(vals.count)
+    }
+
+    /// The rest bar's restart: the same rest again from now.
+    func restart() {
+        guard var r = rest else { return }
+        r.start = Date()
+        r.belowSince = nil
+        r.doneAt = nil
+        r.reason = nil
+        r.strapBuzzed = false
+        r.nudged = false
+        rest = r
+        scheduleNotification(at: r.start.addingTimeInterval(r.maxRest))
+    }
+
+    func stop() {
+        rest = nil
+        cancelNotification()
+    }
+
+    // MARK: Checking
+
+    private func tick() {
+        let now = Date()
+        record(now)
+        guard var r = rest else { return }
+        let elapsed = now.timeIntervalSince(r.start)
+        if elapsed > 900 { stop(); return }
+
+        if let done = r.doneAt {
+            if TBRestSettings.nudge && !r.nudged && now.timeIntervalSince(done) >= 60 {
+                r.nudged = true
+                rest = r
+                if !buzz() { notifyNow(title: "Still resting", body: "\(r.exercise): time for the next set") }
+            }
+            return
+        }
+
+        let hr = heartRate
+        if let ready = r.ready, let hr, hr <= ready {
+            if r.belowSince == nil { r.belowSince = now }
+        } else {
+            r.belowSince = nil
+        }
+
+        var reason: String?
+        if elapsed >= r.minRest, let below = r.belowSince, now.timeIntervalSince(below) >= 5, let hr {
+            reason = "Recovered to \(hr) bpm"
+        } else if elapsed >= r.maxRest {
+            if let hr, let ready = r.ready, hr > ready { reason = "Time's up, HR still \(hr)" }
+            else { reason = "Rest time's up" }
+        }
+        guard let reason else {
+            if r != rest { rest = r }
+            return
+        }
+        r.doneAt = now
+        r.strapBuzzed = buzz()
+        r.reason = r.strapBuzzed ? "\(reason) · strap buzzed" : reason
+        rest = r
+        if r.strapBuzzed {
+            cancelNotification()
+        } else if elapsed < r.maxRest - 2 {
+            // The strap couldn't buzz and the scheduled notification is still to come: send it now.
+            notifyNow(title: "Rest's up", body: "\(r.exercise) · next set")
+        }
+    }
+
+    /// Buzzes the strap if it's connected and bonded. False when it couldn't.
+    private func buzz() -> Bool {
+        guard let app = AppModel.shared, app.live.connected, app.live.encryptedBond else { return false }
+        app.buzzStrapOnce()
+        return true
+    }
+
+    /// Estimated seconds until heart rate reaches the ready line, from how fast it fell over the last 20 s.
+    func secondsToReady(now: Date = Date()) -> Int? {
+        guard let r = rest, r.doneAt == nil, let ready = r.ready, let hr = heartRate, hr > ready else { return nil }
+        let recent = samples.filter { now.timeIntervalSince($0.at) <= 20 && $0.at >= r.start }
+        guard let first = recent.first, let last = recent.last, last.at.timeIntervalSince(first.at) >= 8 else { return nil }
+        let slope = Double(last.bpm - first.bpm) / last.at.timeIntervalSince(first.at)
+        guard slope < -0.05 else { return nil }
+        let secs = Double(hr - ready) / -slope
+        let floorToMin = max(0, r.minRest - now.timeIntervalSince(r.start))
+        let est = max(secs, floorToMin)
+        return est < 300 ? Int(est.rounded()) : nil
+    }
+
+    // MARK: Notifications
+
+    private func scheduleNotification(at date: Date) {
+        cancelNotification()
+        guard TBRestSettings.notify, let r = rest else { return }
+        let center = UNUserNotificationCenter.current()
+        if !askedForNotifications {
+            askedForNotifications = true
+            center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "Rest's up"
+        content.body = "\(r.exercise) · next set"
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)
+        center.add(UNNotificationRequest(identifier: Self.notificationID, content: content, trigger: trigger))
+    }
+
+    private func notifyNow(title: String, body: String) {
+        guard TBRestSettings.notify else { return }
+        cancelNotification()
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: Self.notificationID, content: content, trigger: nil))
+    }
+
+    private func cancelNotification() {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.notificationID])
+    }
+
+    // MARK: Zones
+
+    /// The heart rate zone (1–5) for `bpm`, from NOOP's zones; nil below zone 1.
+    static func zone(_ bpm: Int) -> Int? {
+        guard let set = AppModel.shared?.profile.hrZoneSet else { return nil }
+        return set.zones.last { Double(bpm) >= $0.lower }?.number
+    }
+}

@@ -403,7 +403,8 @@ final class TBGoalReviewer {
             let lifts = logs.filter { !$0.sets.isEmpty }
             let sets = lifts.reduce(0) { $0 + $1.sets.count }
             let cardio = logs.reduce(0.0) { $0 + $1.cardio.reduce(0) { $0 + $1.minutes } }
-            var s = "\(weekday(day)) \(day)" + (TBSessionTimer.elapsed(day).flatMap { $0 >= 60 ? " (\(Int($0 / 60)) min session)" : nil } ?? "") + ": "
+            let hr = TBGymHRStore.shared.sessions[day].flatMap { h in h.avg.map { ", heart rate avg \($0) max \(h.max)" } } ?? ""
+            var s = "\(weekday(day)) \(day)" + (TBSessionTimer.elapsed(day).flatMap { $0 >= 60 ? " (\(Int($0 / 60)) min session\(hr))" : nil } ?? "") + ": "
             if !lifts.isEmpty {
                 s += lifts.map { l -> String in
                     let top = l.sets.max { ($0.weight, $0.reps) < ($1.weight, $1.reps) }

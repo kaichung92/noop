@@ -1,6 +1,6 @@
 import Foundation
 
-/// Toolbox (fork): adds the food, gym and body files to NOOP's full backup (More → Backup & sync) and
+/// Toolbox (fork): adds the food, gym, gym heart rate and body files to NOOP's full backup (More → Backup & sync) and
 /// writes them back on restore, along with the Toolbox settings kept in UserDefaults (calorie target mode,
 /// AI model, weekly session target, each day's session length and exercises moved past). A full restore
 /// relaunches NOOP, so the stores read everything at launch. The Anthropic API key stays in the Keychain
@@ -10,6 +10,7 @@ enum TBBackupHook {
         ("toolbox-calories.json", TBCalorieStore.fileURL),
         ("toolbox-gym.json", TBGymStore.fileURL),
         ("toolbox-body.json", TBBodyStore.fileURL),
+        ("toolbox-gymhr.json", TBGymHRStore.fileURL),
     ]
     private static let settingsName = "toolbox-settings.plist"
     /// The rest timer is a moment in time, not worth restoring.

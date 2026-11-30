@@ -95,9 +95,11 @@ struct TBGymView: View {
     @State private var logged = 0
 
     enum Sheet: String, Identifiable {
-        case addExercise, plans, importData
+        case addExercise, plans, importData, rest
         var id: String { rawValue }
     }
+
+    private var coach: TBRestCoach { TBRestCoach.shared }
 
     init(day: Date = Date()) { _day = State(initialValue: day) }
 
@@ -113,6 +115,8 @@ struct TBGymView: View {
                 Text(summary).font(.caption).monospacedDigit().foregroundColor(.tbMuted)
             }
             .tbGymRow()
+
+            if isToday { TBGymHeartStrip(dayKey: dayKey).tbGymRow() }
 
             if logs.isEmpty {
                 Group {
@@ -152,9 +156,9 @@ struct TBGymView: View {
                     .buttonStyle(TBPillButtonStyle(prominent: true))
                     Button { sheet = .plans } label: { Label("Plans", systemImage: "list.bullet.clipboard") }
                         .buttonStyle(TBPillButtonStyle())
-                    Button { TBRestTimer.start(after: "started by you") } label: { Image(systemName: "timer") }
+                    Button { sheet = .rest } label: { Image(systemName: "timer") }
                         .buttonStyle(TBPillButtonStyle())
-                        .accessibilityLabel("Start rest timer")
+                        .accessibilityLabel("Rest timer and buzz")
                 }
                 if !logs.isEmpty {
                     HStack {
@@ -197,6 +201,7 @@ struct TBGymView: View {
             case .addExercise: TBExercisePickerView(day: day).environment(gym)
             case .plans: TBPlansView().environment(gym)
             case .importData: TBImportView()
+            case .rest: TBRestSettingsView()
             }
         }
         .sheet(item: $setEdit) { e in setSheet(e) }
@@ -205,6 +210,7 @@ struct TBGymView: View {
             Button("Finish workout") {
                 TBSessionTimer.finish(TBGymStore.key(Date()))
                 TBRestTimer.stop()
+                TBRestCoach.shared.stop()
             }
             Button("Keep going", role: .cancel) {}
         } message: {
@@ -217,7 +223,10 @@ struct TBGymView: View {
         } message: {
             Text("Saves today's exercises and set counts as a plan you can start again.")
         }
-        .onAppear(perform: loadDay)
+        .onAppear {
+            loadDay()
+            TBRestCoach.shared.attach()
+        }
         .onChange(of: dayKey) { _, _ in loadDay() }
         .onChange(of: finished) { _, names in TBGymFinished.set(names, dayKey) }
     }
@@ -275,7 +284,11 @@ struct TBGymView: View {
         let before = reachedTarget(l)
         l.sets.append(set)
         gym.update(l, on: day)
-        if isToday { TBRestTimer.start(after: "\(name) · set \(l.sets.count)") }
+        if isToday {
+            TBRestTimer.start(after: "\(name) · set \(l.sets.count)")
+            TBRestCoach.shared.setLogged(exercise: name, setIndex: l.sets.count - 1,
+                                         repLow: l.repLow ?? gym.exercise(name).repLow)
+        }
         afterLog(l, before: before)
     }
 
@@ -328,7 +341,16 @@ struct TBGymView: View {
                             .foregroundColor(.tbText)
                         if best > 0 && s.e1rm > best && s.e1rm == top { prBadge }
                         Spacer()
-                        Text("1RM \(Int(s.e1rm.rounded()))").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                        if let hr = TBGymHRStore.shared.set(dayKey, l.name, j) {
+                            if let peak = hr.peak {
+                                Text("♥\(peak)").font(.caption).monospacedDigit().foregroundColor(TBGymHeartStrip.heartColor)
+                            }
+                            if let r = hr.rest {
+                                Text("rest \(TBSessionTimer.clock(TimeInterval(r)))").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                            }
+                        } else {
+                            Text("1RM \(Int(s.e1rm.rounded()))").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                        }
                     }
                     .padding(.vertical, 5)
                     .contentShape(Rectangle())
@@ -339,6 +361,13 @@ struct TBGymView: View {
                     Button(role: .destructive) { deleteSet(l.name, j) } label: { Label("Delete", systemImage: "trash") }
                 }
             }
+        }
+
+        if isToday, coach.rest != nil {
+            let more: Bool = l.target.map { l.sets.count < $0 } ?? true
+            let setLabel = l.target.map { "set \(l.sets.count + 1) of \($0)" } ?? "set \(l.sets.count + 1)"
+            TBRecoveryPanel(readyLabel: more ? setLabel : (nextAfter(l)?.name ?? "finish up"))
+                .padding(.top, 10)
         }
 
         HStack(spacing: 8) {
@@ -625,6 +654,7 @@ struct TBGymView: View {
     private func deleteSet(_ name: String, _ i: Int) {
         var l = entry(name)
         guard l.sets.indices.contains(i) else { return }
+        TBGymHRStore.shared.removeSet(dayKey, name, i, count: l.sets.count)
         l.sets.remove(at: i)
         gym.update(l, on: day)
     }
@@ -727,21 +757,30 @@ struct TBGymSessionBar: View {
                         if session { Rectangle().fill(Color.tbStroke).frame(width: 0.5, height: 30) }
                         VStack(alignment: .leading, spacing: 1) {
                             tbCaps("Rest")
-                            Text(TBRestTimer.after).font(.caption2).foregroundColor(.tbMuted).lineLimit(1)
+                            if let hr = TBRestCoach.shared.heartRate {
+                                Text("♥ \(hr)" + (TBRestCoach.shared.rest?.ready.map { " → \($0)" } ?? ""))
+                                    .font(.caption2).monospacedDigit().foregroundColor(TBGymHeartStrip.heartColor).lineLimit(1)
+                            } else {
+                                Text(TBRestTimer.after).font(.caption2).foregroundColor(.tbMuted).lineLimit(1)
+                            }
                         }
                         Spacer(minLength: 4)
                         Text(TBSessionTimer.clock(ctx.date.timeIntervalSince(rest)))
                             .font(.system(size: 26, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
-                        Button { TBRestTimer.start(after: TBRestTimer.after); bump += 1 } label: {
+                        Button { TBRestTimer.start(after: TBRestTimer.after); TBRestCoach.shared.restart(); bump += 1 } label: {
                             Image(systemName: "arrow.counterclockwise").frame(width: 32, height: 36)
                         }
                         .accessibilityLabel("Restart rest timer")
-                        Button { TBRestTimer.stop(); bump += 1 } label: {
+                        Button { TBRestTimer.stop(); TBRestCoach.shared.stop(); bump += 1 } label: {
                             Image(systemName: "xmark").frame(width: 32, height: 36)
                         }
                         .accessibilityLabel("Stop rest timer")
                     } else {
                         Spacer()
+                        if let hr = TBRestCoach.shared.heartRate {
+                            Text("♥ \(hr)").font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                                .foregroundColor(TBGymHeartStrip.heartColor)
+                        }
                         Button("Finish", action: onFinish).buttonStyle(TBPillButtonStyle(prominent: true, compact: true))
                     }
                 }

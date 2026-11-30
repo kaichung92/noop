@@ -62,7 +62,8 @@ struct TBWorkoutsHomeView: View {
                 let parts: [String?] = ["\(lifted) exercise\(lifted == 1 ? "" : "s")",
                                         sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil,
                                         sets > 0 ? TBGymStore.volumeText(volume) : nil,
-                                        minutes.flatMap { $0 >= 1 ? TBGymStore.minutesText($0) : nil }]
+                                        minutes.flatMap { $0 >= 1 ? TBGymStore.minutesText($0) : nil },
+                    hr.flatMap { h in h.avg.map { "♥ avg \($0) · max \(h.max)" } }]
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -338,6 +339,7 @@ struct TBWorkoutsHomeView: View {
         let cardio = logs.reduce(0.0) { $0 + $1.cardio.reduce(0) { $0 + $1.minutes } }
         let prNames = Set(prList.filter { $0.date == key }.map(\.name))
         let minutes = TBSessionTimer.elapsed(key).map { $0 / 60 }
+        let hr = TBGymHRStore.shared.sessions[key]
         let parts: [String?] = [logs.isEmpty ? nil : workoutTitle(logs),
                     logs.isEmpty ? nil : "\(logs.count) exercise\(logs.count == 1 ? "" : "s")",
                     sets > 0 ? "\(sets) sets" : nil, sets > 0 ? TBGymStore.volumeText(volume) : nil,
