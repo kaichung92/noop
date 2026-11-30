@@ -168,7 +168,8 @@ enum TBPhotoEstimator {
         return resized.jpegData(compressionQuality: 0.8)?.base64EncodedString()
     }
 
-    static func estimate(apiKey: String, model: TBAIModel, images: [String], description: String?) async throws -> TBMealEstimate {
+    static func estimate(apiKey: String, model: TBAIModel, images: [String], description: String?,
+                         previous: TBMealEstimate? = nil, corrections: [String] = []) async throws -> TBMealEstimate {
         let desc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasDesc = !(desc ?? "").isEmpty
         guard !images.isEmpty || hasDesc else { throw TBEstimateError(message: "Add a photo or a description first.") }
@@ -177,11 +178,21 @@ enum TBPhotoEstimator {
         if !images.isEmpty && hasDesc { ask = "Estimate the nutrition for \(photos). My description of it:\n\(desc!)" }
         else if !images.isEmpty { ask = "Estimate the nutrition for \(photos)." }
         else { ask = "There's no photo. Estimate the nutrition from my description:\n\(desc!)" }
+        var prompt = ask
+        if let previous, !corrections.isEmpty {
+            let lines = previous.items.map {
+                "- \($0.name), \($0.portion): \(Int($0.kcal.rounded())) kcal, protein \(tbNum($0.protein)) g, carbs \(tbNum($0.carbs)) g, fat \(tbNum($0.fat)) g, sugar \(tbNum($0.sugar)) g"
+            }.joined(separator: "\n")
+            prompt += "\n\nYour previous estimate (\(previous.mealName)):\n\(lines)"
+            prompt += "\n\nMy corrections, in order (the last one is newest):\n"
+                + corrections.map { "- \($0)" }.joined(separator: "\n")
+            prompt += "\n\nApply the corrections and return the full corrected estimate for the whole meal."
+        }
 
         var content: [[String: Any]] = images.map { b64 -> [String: Any] in
             ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": b64]]
         }
-        content.append(["type": "text", "text": ask])
+        content.append(["type": "text", "text": prompt])
 
         let body: [String: Any] = [
             "model": model.rawValue,
@@ -279,7 +290,6 @@ enum TBPhotoEstimator {
 
 // MARK: - Screens
 
-/// Photo and/or description in, itemised estimate out; pick which items to log.
 /// The system camera, returning one photo.
 struct TBCameraPicker: UIViewControllerRepresentable {
     var onPhoto: (UIImage) -> Void
@@ -312,6 +322,8 @@ struct TBCameraPicker: UIViewControllerRepresentable {
     }
 }
 
+/// Photo and/or description in, itemised estimate out; correct it with follow-ups or by editing items,
+/// then pick which items to log.
 struct TBAIEstimateView: View {
     var day: Date
     /// Open the camera straight away (the "Snap a meal" shortcut).
@@ -325,6 +337,10 @@ struct TBAIEstimateView: View {
     @State private var running = false
     @State private var task: Task<Void, Never>?
     @State private var result: TBMealEstimate?
+    /// Follow-up corrections sent with every re-estimate, oldest first.
+    @State private var corrections: [String] = []
+    @State private var correction = ""
+    @State private var editingItem: TBItemEstimate?
     @State private var included: Set<UUID> = []
     @State private var error: String?
     @State private var showSettings = false
@@ -384,7 +400,8 @@ struct TBAIEstimateView: View {
 
                 Section {
                     Button {
-                        run()
+                        corrections = []
+                        run(refining: false)
                     } label: {
                         HStack {
                             if running { ProgressView().padding(.trailing, 6) }
@@ -408,12 +425,31 @@ struct TBAIEstimateView: View {
                             Text("No food found.").foregroundColor(.tbMuted)
                         }
                         ForEach(result.items) { item in
-                            Button { toggle(item.id) } label: { itemRow(item) }
-                                .buttonStyle(.plain)
+                            itemRow(item)
                         }
                     } header: { Text(result.mealName) } footer: {
                         if !result.notes.isEmpty { Text(result.notes) }
                     }
+                    .listRowBackground(Color.tbCard)
+
+                    Section {
+                        ForEach(Array(corrections.enumerated()), id: \.offset) { _, c in
+                            Label(c, systemImage: "arrow.turn.down.right").font(.subheadline).foregroundColor(.tbMuted)
+                        }
+                        TextField("e.g. only half the rice, no topping", text: $correction, axis: .vertical)
+                            .lineLimit(1...3)
+                        Button {
+                            let c = correction.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !c.isEmpty else { return }
+                            corrections.append(c)
+                            correction = ""
+                            run(refining: true)
+                        } label: {
+                            Label(running ? "Updating…" : "Update estimate", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.headline)
+                        }
+                        .disabled(running || correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } header: { Text("Correct it") }
                     .listRowBackground(Color.tbCard)
 
                     if !result.items.isEmpty {
@@ -440,6 +476,13 @@ struct TBAIEstimateView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { TBAISettingsView() }
+            .sheet(item: $editingItem) { item in
+                TBEstimateItemEditView(item: item) { edited in
+                    guard var r = result, let i = r.items.firstIndex(where: { $0.id == edited.id }) else { return }
+                    r.items[i] = edited
+                    result = r
+                }
+            }
             .fullScreenCover(isPresented: $showCamera) {
                 TBCameraPicker { img in
                     if images.count < Self.maxPhotos { images.append(img) }
@@ -460,19 +503,30 @@ struct TBAIEstimateView: View {
         }
     }
 
+    /// Tick to include it in the log; tap the rest of the row to edit it.
     private func itemRow(_ item: TBItemEstimate) -> some View {
         HStack(alignment: .top) {
-            Image(systemName: included.contains(item.id) ? "checkmark.circle.fill" : "circle")
-                .foregroundColor(included.contains(item.id) ? .tbGold : .tbMuted)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.name).foregroundColor(.tbText)
-                tbMacroText(item.portion, item.protein, item.carbs, item.fat, item.sugar).font(.caption).monospacedDigit()
-                if !item.note.isEmpty { Text(item.note).font(.caption2).foregroundColor(.tbMuted) }
+            Button { toggle(item.id) } label: {
+                Image(systemName: included.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundColor(included.contains(item.id) ? .tbGold : .tbMuted)
             }
-            Spacer()
-            Text("\(tbFmt0(item.kcal)) kcal").monospacedDigit().foregroundColor(.tbGold)
+            .buttonStyle(.plain)
+            .accessibilityLabel(included.contains(item.id) ? "Included" : "Not included")
+            Button { editingItem = item } label: {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.name).foregroundColor(.tbText)
+                        tbMacroText(item.portion, item.protein, item.carbs, item.fat, item.sugar).font(.caption).monospacedDigit()
+                        if !item.note.isEmpty { Text(item.note).font(.caption2).foregroundColor(.tbMuted) }
+                    }
+                    Spacer()
+                    Text("\(tbFmt0(item.kcal)) kcal").monospacedDigit().foregroundColor(.tbGold)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .contentShape(Rectangle())
     }
 
     private func toggle(_ id: UUID) {
@@ -491,17 +545,21 @@ struct TBAIEstimateView: View {
         }
     }
 
-    private func run() {
+    /// `refining` sends the current estimate and the corrections along, so Claude adjusts it.
+    private func run(refining: Bool) {
         guard let key = TBAPIKeyStore.effectiveKey else { showSettings = true; return }
         error = nil
         running = true
         let shots = images
         let desc = description
         let model = TBAISettings.model
+        let previous = refining ? result : nil
+        let fixes = refining ? corrections : []
         task = Task { @MainActor in
             do {
                 let encoded = shots.compactMap { TBPhotoEstimator.encode($0) }
-                let meal = try await TBPhotoEstimator.estimate(apiKey: key, model: model, images: encoded, description: desc)
+                let meal = try await TBPhotoEstimator.estimate(apiKey: key, model: model, images: encoded, description: desc,
+                                                               previous: previous, corrections: fixes)
                 guard !Task.isCancelled else { return }
                 result = meal
                 included = Set(meal.items.map(\.id))
@@ -582,5 +640,111 @@ struct TBAISettingsView: View {
                 }
             }
         }
+    }
+}
+
+/// Edit one AI-estimated item before logging: name, portion (scales the nutrition) and nutrition.
+struct TBEstimateItemEditView: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: TBItemEstimate
+    var onSave: (TBItemEstimate) -> Void
+
+    @State private var name = ""
+    @State private var portion = ""
+    @State private var scale = 1.0
+    @State private var kcal = ""
+    @State private var protein = ""
+    @State private var carbs = ""
+    @State private var fat = ""
+    @State private var sugar = ""
+
+    private static let scales: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 2]
+
+    private func parse(_ s: String) -> Double? {
+        Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $name)
+                }
+                .listRowBackground(Color.tbCard)
+
+                Section("Portion") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Self.scales, id: \.self) { s in
+                                Button { apply(s) } label: {
+                                    Text("×\(tbNum(s))").font(.subheadline.weight(.semibold)).monospacedDigit()
+                                        .padding(.horizontal, 12).padding(.vertical, 6)
+                                        .background(Capsule().fill(s == scale ? Color.tbGold : Color.tbCardAlt))
+                                        .foregroundColor(s == scale ? .tbOnGold : .tbText)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    TextField("Portion", text: $portion)
+                }
+                .listRowBackground(Color.tbCard)
+
+                Section("Nutrition") {
+                    row("Calories", $kcal, "kcal")
+                    row("Protein", $protein, "g")
+                    row("Carbs", $carbs, "g")
+                    row("Fat", $fat, "g")
+                    row("Sugar", $sugar, "g")
+                }
+                .listRowBackground(Color.tbCard)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.tbBg)
+            .navigationTitle("Edit item")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        var e = item
+                        e.name = name.trimmingCharacters(in: .whitespaces).isEmpty ? item.name : name
+                        e.portion = portion
+                        e.kcal = parse(kcal) ?? item.kcal
+                        e.protein = parse(protein) ?? 0
+                        e.carbs = parse(carbs) ?? 0
+                        e.fat = parse(fat) ?? 0
+                        e.sugar = parse(sugar) ?? 0
+                        e.grams = item.grams * scale
+                        onSave(e)
+                        dismiss()
+                    }
+                    .disabled(parse(kcal) == nil)
+                }
+            }
+            .onAppear {
+                name = item.name
+                portion = item.portion
+                apply(1)
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ title: String, _ value: Binding<String>, _ unit: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            TextField("—", text: value).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
+            Text(unit).foregroundColor(.tbMuted).frame(width: 34, alignment: .leading)
+        }
+    }
+
+    private func apply(_ s: Double) {
+        scale = s
+        portion = s == 1 ? item.portion : "\(tbNum(s)) × \(item.portion)"
+        func f(_ v: Double) -> String { tbNum((v * s * 10).rounded() / 10) }
+        kcal = tbNum((item.kcal * s).rounded())
+        protein = f(item.protein); carbs = f(item.carbs); fat = f(item.fat); sugar = f(item.sugar)
     }
 }

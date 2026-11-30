@@ -18,16 +18,16 @@ struct TBTodayShortcuts: View {
             HStack(spacing: 8) {
                 tile(.gym, icon: "dumbbell.fill", title: "Gym", value: gymValue, sub: gymSub)
                 tile(.body, icon: "scalemass.fill", title: "Body", value: bodyValue, sub: bodySub)
-                    .overlay(alignment: .topTrailing) {
+                    .overlay(alignment: .trailing) {
                         Button { loggingWeight = true } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(StrandPalette.surfaceBase)
-                                .frame(width: 28, height: 28)
-                                .background(Circle().fill(StrandPalette.accent))
+                            Image(systemName: "plus.circle")
+                                .font(.system(size: 22, weight: .regular))
+                                .foregroundStyle(StrandPalette.accent)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .padding(8)
+                        .padding(.trailing, 4)
                         .accessibilityLabel("Log weigh-in")
                     }
             }
