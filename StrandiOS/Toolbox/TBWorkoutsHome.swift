@@ -200,7 +200,7 @@ struct TBWorkoutsHomeView: View {
                     VStack(spacing: 4) {
                         Text(d.formatted(.dateTime.weekday(.narrow))).font(.caption2).foregroundColor(.tbMuted)
                         ZStack {
-                            Circle().fill(lifted ? Color.tbGold : cardio ? Self.cardioColor : Color.tbCardAlt)
+                            Circle().fill(lifted ? Color.tbGold : cardio ? Self.cardioColor : Color.tbTrack)
                             if lifted || cardio {
                                 Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(.tbOnGold)
                             }
@@ -267,84 +267,25 @@ struct TBWorkoutsHomeView: View {
     }
 
     private func color(_ m: (sets: Int, cardio: Double)?) -> Color {
-        guard let m else { return Color.tbCardAlt }
+        guard let m else { return Color.tbTrack }
         if m.sets >= 20 { return Color.tbGold }
         if m.sets >= 10 { return Color.tbGold.opacity(0.65) }
         if m.sets > 0 { return Color.tbGold.opacity(0.35) }
         return Self.cardioColor
     }
 
-    /// Every day shown, week by week (Monday first), oldest week first.
-    private var grid: [[Date]] {
-        let cal = Self.calendar
-        guard let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start,
-              let first = cal.date(byAdding: .weekOfYear, value: -(Self.weeks - 1), to: thisWeek) else { return [] }
-        return (0..<Self.weeks).map { w in
-            (0..<7).compactMap { d in cal.date(byAdding: .day, value: w * 7 + d, to: first) }
-        }
-    }
-
     private var heatmapCard: some View {
         let marks = self.marks
-        let grid = self.grid
-        let now = Date()
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 tbCaps("Training")
                 Spacer()
                 Text("\(Self.weeks) weeks").font(.caption).foregroundColor(.tbMuted)
             }
-            GeometryReader { geo in
-                let labelW: CGFloat = 14, gap: CGFloat = 3
-                let cell = max(6, (geo.size.width - labelW - gap * CGFloat(Self.weeks - 1)) / CGFloat(Self.weeks))
-                VStack(alignment: .leading, spacing: 4) {
-                    // Each month's name over its first full week.
-                    ZStack(alignment: .topLeading) {
-                        ForEach(Array(grid.enumerated()), id: \.offset) { w, week in
-                            if let first = week.first, Self.calendar.component(.day, from: first) <= 7 {
-                                Text(first.formatted(.dateTime.month(.abbreviated)))
-                                    .font(.caption2).foregroundColor(.tbMuted).fixedSize()
-                                    .offset(x: labelW + gap + CGFloat(w) * (cell + gap))
-                            }
-                        }
-                    }
-                    .frame(height: 12, alignment: .topLeading)
-                    HStack(alignment: .top, spacing: gap) {
-                        VStack(spacing: gap) {
-                            ForEach(0..<7, id: \.self) { d in
-                                Text(["M", "", "W", "", "F", "", ""][d]).font(.system(size: 9)).foregroundColor(.tbMuted)
-                                    .frame(width: labelW, height: cell)
-                            }
-                        }
-                        ForEach(Array(grid.enumerated()), id: \.offset) { _, week in
-                            VStack(spacing: gap) {
-                                ForEach(week, id: \.self) { d in
-                                    let k = TBGymStore.key(d)
-                                    let future = d > now && k != todayKey
-                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                        .fill(future ? Color.clear : color(marks[k]))
-                                        .overlay {
-                                            if k == pickedDay {
-                                                RoundedRectangle(cornerRadius: 3, style: .continuous).strokeBorder(Color.tbText, lineWidth: 1.5)
-                                            } else if k == todayKey {
-                                                RoundedRectangle(cornerRadius: 3, style: .continuous).strokeBorder(Color.tbGold, lineWidth: 1)
-                                            }
-                                        }
-                                        .frame(width: cell, height: cell)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            guard !future else { return }
-                                            pickedDay = pickedDay == k ? nil : k
-                                        }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(height: heatmapHeight)
-            .padding(.top, 8)
-            .sensoryFeedback(.selection, trigger: pickedDay)
+            TBDayHeatmap(weeks: Self.weeks, today: todayKey, selected: pickedDay,
+                         color: { k in marks[k].map { color($0) } },
+                         onTap: { k, _ in pickedDay = pickedDay == k ? nil : k })
+                .padding(.top, 8)
 
             HStack(spacing: 12) {
                 legend(Color.tbGold.opacity(0.35), "Light")
@@ -361,19 +302,7 @@ struct TBWorkoutsHomeView: View {
         .background(NoopPanelSurface(cornerRadius: 22))
     }
 
-    /// Height of the heatmap for the screen width (cells are square).
-    private var heatmapHeight: CGFloat {
-        let width = (UIScreen.main.bounds.width - 32 - 32)
-        let cell = max(6, (width - 14 - 3 * CGFloat(Self.weeks - 1)) / CGFloat(Self.weeks))
-        return 12 + 4 + cell * 7 + 3 * 6
-    }
-
-    private func legend(_ c: Color, _ t: String) -> some View {
-        HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 2).fill(c).frame(width: 10, height: 10)
-            Text(t).font(.caption2).foregroundColor(.tbMuted)
-        }
-    }
+    private func legend(_ c: Color, _ t: String) -> some View { TBHeatLegend(color: c, label: t) }
 
     private var last30: some View {
         let cal = Self.calendar

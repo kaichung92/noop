@@ -285,24 +285,16 @@ struct TBEnergyHistory: View {
     enum Map: String, CaseIterable { case calories = "Calories", protein = "Protein" }
 
     @State private var map: Map = .calories
-    /// Months back from the current one.
-    @State private var monthOffset = 0
 
-    private var cal: Calendar {
-        var c = Calendar(identifier: .gregorian)
-        c.firstWeekday = 2  // Monday
-        return c
-    }
+    static let weeks = 26
 
     var body: some View {
-        let todayDate = TBDay.todayDate(data.repo)
-        let monthStart = cal.date(byAdding: .month, value: -monthOffset,
-                                  to: cal.date(from: cal.dateComponents([.year, .month], from: todayDate)) ?? todayDate) ?? todayDate
-        let span = (cal.dateComponents([.day], from: monthStart, to: todayDate).day ?? 0) + 1
-        let monthKey = String(TBCalorieStore.dayFormat.string(from: monthStart).prefix(7))
-        let monthDays = data.days(max(span, 1)).filter { $0.day.hasPrefix(monthKey) }
-        let byKey = Dictionary(monthDays.map { ($0.day, $0) }, uniquingKeysWith: { a, _ in a })
+        let todayKey = TBDay.todayKey(data.repo)
+        // Today plus every day the heatmap shows (back to the Monday 25 weeks ago), and the 7 before them.
+        let days = data.days(Self.weeks * 7 + 7)
+        let byKey = Dictionary(days.map { ($0.day, $0) }, uniquingKeysWith: { a, _ in a })
         let factor = data.calibration().factor
+        let last30 = Array(days.filter { !$0.isToday }.suffix(30))
 
         Section {
             Picker("Map", selection: $map) {
@@ -310,88 +302,41 @@ struct TBEnergyHistory: View {
             }
             .pickerStyle(.segmented)
 
-            VStack(spacing: 10) {
-                monthHeader(monthStart)
-                weekdayRow
-                grid(monthStart: monthStart, byKey: byKey, factor: factor)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    tbCaps(map == .calories ? "Calories vs target" : "Protein vs goal")
+                    Spacer()
+                    Text("\(Self.weeks) weeks").font(.caption).foregroundColor(.tbMuted)
+                }
+                TBDayHeatmap(weeks: Self.weeks, today: todayKey, selected: selectedDay,
+                             color: { k in byKey[k].flatMap { score($0, factor: factor) }.map { fill($0) } },
+                             onTap: { _, date in onSelect(date) })
                 legend
             }
             .padding(.vertical, 4)
 
-            summary(monthDays.filter { !$0.isToday }, factor: factor)
+            VStack(alignment: .leading, spacing: 10) {
+                tbCaps("Last 30 days")
+                summary(last30, factor: factor)
+            }
+            .padding(.vertical, 4)
         } header: { Text("History") }
         .listRowBackground(Color.tbCard)
     }
 
-    // ── Calendar ──
-
-    private func monthHeader(_ monthStart: Date) -> some View {
-        HStack {
-            Button { monthOffset += 1 } label: { Image(systemName: "chevron.left") }
-                .buttonStyle(.borderless)
-            Spacer()
-            Text(monthStart.formatted(.dateTime.month(.wide).year())).font(.headline)
-            Spacer()
-            Button { monthOffset -= 1 } label: { Image(systemName: "chevron.right") }
-                .buttonStyle(.borderless)
-                .disabled(monthOffset == 0)
-        }
-    }
-
-    private var weekdayRow: some View {
-        let symbols = cal.shortWeekdaySymbols
-        let ordered = Array(symbols[1...]) + [symbols[0]]  // Mon … Sun
-        return HStack(spacing: 6) {
-            ForEach(ordered, id: \.self) { Text($0).font(.caption).foregroundColor(.tbMuted).frame(maxWidth: .infinity) }
-        }
-    }
-
-    private func grid(monthStart: Date, byKey: [String: TBEnergyDay], factor: Double) -> some View {
-        let daysInMonth = cal.range(of: .day, in: .month, for: monthStart)?.count ?? 30
-        let lead = (cal.component(.weekday, from: monthStart) + 5) % 7  // blanks before day 1 (Mon = 0)
-        let cells: [Date?] = Array(repeating: nil, count: lead)
-            + (0..<daysInMonth).map { cal.date(byAdding: .day, value: $0, to: monthStart) }
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
-            ForEach(Array(cells.enumerated()), id: \.offset) { _, date in
-                if let date { cell(date, byKey: byKey, factor: factor) } else { Color.clear.frame(height: 40) }
-            }
-        }
-    }
-
-    private func cell(_ date: Date, byKey: [String: TBEnergyDay], factor: Double) -> some View {
-        let key = TBCalorieStore.dayFormat.string(from: date)
-        let d = byKey[key]
-        let future = d == nil
-        let level = d.flatMap { score($0, factor: factor) }
-        let isToday = d?.isToday ?? false
-        let number = cal.component(.day, from: date)
-        return Button { if !future { onSelect(date) } } label: {
-            Text(isToday ? "T" : "\(number)")
-                .font(.subheadline.weight(isToday ? .bold : .medium)).monospacedDigit()
-                .foregroundColor(future ? Color.tbMuted.opacity(0.5) : (level == nil ? Color.tbMuted : Color.tbText))
-                .frame(maxWidth: .infinity).frame(height: 40)
-                .background(RoundedRectangle(cornerRadius: 10).fill(future ? Color.clear : fill(level)))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(isToday ? Color.tbGold : (key == selectedDay ? Color.tbText.opacity(0.6) : Color.clear),
-                                      lineWidth: isToday || key == selectedDay ? 2 : 0)
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(future)
-        .accessibilityLabel(accessibility(date, d, level))
-    }
-
     private var legend: some View {
-        HStack(spacing: 6) {
-            Text(map == .calories ? "On target" : "Goal hit").font(.caption2).foregroundColor(.tbMuted)
-            ForEach(0..<4, id: \.self) { level in
-                RoundedRectangle(cornerRadius: 3).fill(fill(level)).frame(width: 16, height: 10)
+        HStack(spacing: 10) {
+            if map == .calories {
+                TBHeatLegend(color: fill(0), label: "On target")
+                TBHeatLegend(color: fill(1), label: "A bit over")
+                TBHeatLegend(color: fill(2), label: "Over")
+                TBHeatLegend(color: fill(3), label: "Well over")
+            } else {
+                TBHeatLegend(color: fill(0), label: "Goal hit")
+                TBHeatLegend(color: fill(1), label: "Close")
+                TBHeatLegend(color: fill(2), label: "Low")
+                TBHeatLegend(color: fill(3), label: "Very low")
             }
-            Text(map == .calories ? "Well over" : "Low").font(.caption2).foregroundColor(.tbMuted)
-            Spacer()
-            RoundedRectangle(cornerRadius: 3).fill(fill(nil)).frame(width: 16, height: 10)
-            Text("Not logged").font(.caption2).foregroundColor(.tbMuted)
         }
     }
 
@@ -427,19 +372,11 @@ struct TBEnergyHistory: View {
         case 1: return Color.tbProteinC.opacity(0.4)
         case 2: return Color.tbFatC.opacity(0.65)
         case 3: return Color.tbLossRed.opacity(0.7)
-        default: return Color.tbCardAlt
+        default: return Color.tbTrack
         }
     }
 
-    private func accessibility(_ date: Date, _ d: TBEnergyDay?, _ level: Int?) -> String {
-        let day = date.formatted(.dateTime.weekday(.wide).day().month(.wide))
-        guard let level else { return "\(day), not logged" }
-        let words = map == .calories ? ["on target", "slightly over", "over", "well over"]
-                                     : ["protein goal hit", "protein just under", "protein low", "protein very low"]
-        return "\(day), \(words[level])"
-    }
-
-    // ── Month summary ──
+    // ── Last 30 days ──
 
     private func summary(_ days: [TBEnergyDay], factor: Double) -> some View {
         let logged = days.filter { $0.inKcal != nil }
@@ -460,7 +397,7 @@ struct TBEnergyHistory: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             if logged.isEmpty {
-                Text("Nothing logged this month yet.").font(.footnote).foregroundColor(.tbMuted)
+                Text("Nothing logged in the last 30 days.").font(.footnote).foregroundColor(.tbMuted)
             } else if map == .calories {
                 HStack(alignment: .top) {
                     TBStat(label: "On target", value: "\(onTarget)/\(judged.count)", sub: "days", color: .tbProteinC, size: 20)
