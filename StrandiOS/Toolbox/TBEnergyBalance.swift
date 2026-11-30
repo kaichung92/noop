@@ -58,6 +58,26 @@ enum TBEnergyMath {
         return 1 + weight * (ratio - 1)
     }
 
+    /// Builds one day from NOOP's own figures: Apple Health active energy when imported, else NOOP's
+    /// heart-rate estimate (the Today Calories tile's order). `typicalKcal` is the recent average.
+    static func day(_ key: String, inKcal: Double?, appleKcal: Double?, noopKcal: Double?,
+                    isToday: Bool, typicalKcal: Double?) -> TBEnergyDay {
+        let out: Double, source: TBBurnSource
+        if let a = appleKcal { out = a; source = .appleHealth }
+        else if let n = noopKcal { out = n; source = .noop }
+        else { out = 0; source = .none }
+        let projected = isToday ? max(out, typicalKcal ?? out) : out
+        return TBEnergyDay(day: key, inKcal: inKcal, outKcal: out, projectedOutKcal: projected,
+                           source: source, isToday: isToday)
+    }
+
+    /// Average of NOOP's calories over the last `count` complete days that have a figure, or nil.
+    static func typical(_ days: [TBEnergyDay], count: Int = 7) -> Double? {
+        let known = days.filter { !$0.isToday && $0.source != .none }.suffix(count)
+        guard !known.isEmpty else { return nil }
+        return known.reduce(0) { $0 + $1.outKcal } / Double(known.count)
+    }
+
     /// How much more to eat to land on `deficit` (positive = deficit target), given the day's
     /// calibrated burn. Negative = over.
     static func remaining(burn: Double, eaten: Double, deficit: Double) -> Double {
