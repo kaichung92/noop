@@ -62,8 +62,7 @@ struct TBWorkoutsHomeView: View {
                 let parts: [String?] = ["\(lifted) exercise\(lifted == 1 ? "" : "s")",
                                         sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil,
                                         sets > 0 ? TBGymStore.volumeText(volume) : nil,
-                                        minutes.flatMap { $0 >= 1 ? TBGymStore.minutesText($0) : nil },
-                    hr.flatMap { h in h.avg.map { "♥ avg \($0) · max \(h.max)" } }]
+                                        minutes.flatMap { $0 >= 1 ? TBGymStore.minutesText($0) : nil }]
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -344,7 +343,8 @@ struct TBWorkoutsHomeView: View {
                     logs.isEmpty ? nil : "\(logs.count) exercise\(logs.count == 1 ? "" : "s")",
                     sets > 0 ? "\(sets) sets" : nil, sets > 0 ? TBGymStore.volumeText(volume) : nil,
                     cardio > 0 ? "\(TBGymStore.minutesText(cardio)) cardio" : nil,
-                    minutes.flatMap { $0 >= 1 ? TBGymStore.minutesText($0) : nil }]
+                    minutes.flatMap { $0 >= 1 ? TBGymStore.minutesText($0) : nil },
+                    hr.flatMap { h in h.avg.map { "♥ avg \($0) · max \(h.max)" } }]
         let line = parts.compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
