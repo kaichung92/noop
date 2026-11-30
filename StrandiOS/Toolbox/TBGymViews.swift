@@ -223,8 +223,6 @@ struct TBExerciseLogView: View {
             .disabled(tbParseNumber(weight) == nil || Int(reps) == nil)
         } header: {
             Text(log.target.map { "Sets · target \($0)" } ?? "Sets")
-        } footer: {
-            Text("Swipe a set to delete it.")
         }
         .listRowBackground(Color.tbCard)
 
@@ -423,7 +421,7 @@ struct TBExercisePickerView: View {
                             if e.custom { Button("Delete", role: .destructive) { gym.deleteExercise(e.name) } }
                         }
                     }
-                } footer: { Text("Your own exercises can be swiped to delete; past sessions are kept.") }
+                }
                 .listRowBackground(Color.tbCard)
             }
             .scrollContentBackground(.hidden)
@@ -586,7 +584,7 @@ struct TBGymHistoryView: View {
                             }
                         }
                     }
-                } header: { Text("Lifts") } footer: { Text("Open an exercise from a workout day to see its chart.") }
+                } header: { Text("Lifts") }
                 .listRowBackground(Color.tbCard)
             }
 

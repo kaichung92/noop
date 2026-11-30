@@ -65,6 +65,42 @@ struct TBIngredient: Codable, Hashable, Identifiable {
     }
 }
 
+/// Which meal a logged item belongs to.
+enum TBMeal: String, Codable, CaseIterable, Identifiable {
+    case breakfast, lunch, dinner, snack
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .breakfast: return "Breakfast"
+        case .lunch: return "Lunch"
+        case .dinner: return "Dinner"
+        case .snack: return "Snacks"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .breakfast: return "sunrise.fill"
+        case .lunch: return "sun.max.fill"
+        case .dinner: return "moon.stars.fill"
+        case .snack: return "takeoutbag.and.cup.and.straw.fill"
+        }
+    }
+
+    /// The meal an item logged at `date` most likely belongs to.
+    static func forTime(_ date: Date = Date()) -> TBMeal {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        let minutes = (c.hour ?? 12) * 60 + (c.minute ?? 0)
+        switch minutes {
+        case 4 * 60..<11 * 60: return .breakfast
+        case 11 * 60..<15 * 60: return .lunch
+        case 17 * 60 + 30..<22 * 60: return .dinner
+        default: return .snack
+        }
+    }
+}
+
 /// One line in a day's log, with nutrition already worked out for the amount eaten.
 struct TBLogEntry: Codable, Hashable, Identifiable {
     var id = UUID()
@@ -75,6 +111,10 @@ struct TBLogEntry: Codable, Hashable, Identifiable {
     var carbs: Double?
     var fat: Double?
     var sugar: Double?
+    /// Nil on items logged before meals existed; shown under Snacks.
+    var meal: TBMeal? = nil
+
+    var mealOrDefault: TBMeal { meal ?? .snack }
 
     static func of(_ f: TBFood, _ p: TBPortion) -> TBLogEntry {
         TBLogEntry(name: f.name, amount: p.amountText, kcal: f.kcal * p.factor,

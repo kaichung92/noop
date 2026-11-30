@@ -16,6 +16,9 @@ struct TBFoodView: View {
     @State private var pickedDay: Date?
     @State private var sheet: Sheet?
     @State private var confirmClear = false
+    @State private var editing: TBLogEntry?
+    /// Meals opened to show their items.
+    @State private var expanded: Set<TBMeal> = []
 
     enum Sheet: Identifiable {
         case addFood, quickAdd, newRecipe, goals, aiEstimate, aiCamera, aiSettings
@@ -42,18 +45,11 @@ struct TBFoodView: View {
 
             Section {
                 if entries.isEmpty {
-                    Text("Nothing logged yet. Tap + to add food.").foregroundColor(.tbMuted).font(.subheadline)
+                    Text("Nothing logged yet.").foregroundColor(.tbMuted).font(.subheadline)
                 }
-                ForEach(entries) { e in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(e.name).font(.system(size: 15, weight: .semibold))
-                            tbMacroText(e.amount, e.protein, e.carbs, e.fat, e.sugar).font(.caption).monospacedDigit()
-                        }
-                        Spacer()
-                        Text("\(tbFmt0(e.kcal)) kcal").font(.system(size: 15, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
-                    }
-                    .swipeActions { Button("Remove", role: .destructive) { store.remove(e, on: day) } }
+                ForEach(TBMeal.allCases) { meal in
+                    let items = entries.filter { $0.mealOrDefault == meal }
+                    if !items.isEmpty { mealGroup(meal, items) }
                 }
             } header: {
                 HStack {
@@ -61,8 +57,6 @@ struct TBFoodView: View {
                     Spacer()
                     if !entries.isEmpty { Button("Clear day") { confirmClear = true }.font(.caption).foregroundColor(.tbLossRed) }
                 }
-            } footer: {
-                Text((entries.isEmpty ? "" : "Swipe left on an item to remove it. ") + "Food values are approximate, from standard nutrition tables and HPB figures for hawker food. AI estimates use your own Anthropic API key and send the photo to Anthropic. Daily totals also feed NOOP's Nutrition metrics in Explore and Trends.")
             }
             .listRowBackground(Color.tbCard)
 
@@ -111,24 +105,91 @@ struct TBFoodView: View {
             await TBAppleCalories.shared.refresh(repo)
             TBCaloriesWidgetPublisher.publish(data, deficit: deficit)
         }
-        .onChange(of: sheet == nil) { _, closed in if closed { deficit = TBEnergyTarget.deficit } }
+        .onChange(of: sheet == nil) { _, closed in
+            if closed { deficit = TBEnergyTarget.deficit; store.mealForNextAdd = nil }
+        }
+        .sheet(item: $editing) { e in TBLogEditView(entry: e, day: day).environment(store) }
         .confirmationDialog("Clear this day's log?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { store.clear(day) }
         }
     }
 
+    // ── Meals ──
+
+    private func mealGroup(_ meal: TBMeal, _ items: [TBLogEntry]) -> some View {
+        let kcal = items.reduce(0) { $0 + $1.kcal }
+        let protein = items.reduce(0) { $0 + ($1.protein ?? 0) }
+        let isOpen = Binding(get: { expanded.contains(meal) },
+                             set: { if $0 { expanded.insert(meal) } else { expanded.remove(meal) } })
+        return DisclosureGroup(isExpanded: isOpen) {
+            ForEach(items) { e in
+                Button { editing = e } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(e.name).font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText)
+                            tbMacroText(e.amount, e.protein, e.carbs, e.fat, e.sugar).font(.caption).monospacedDigit()
+                        }
+                        Spacer()
+                        Text("\(tbFmt0(e.kcal))").font(.system(size: 15, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .swipeActions {
+                    Button("Remove", role: .destructive) { store.remove(e, on: day) }
+                    Button("Edit") { editing = e }.tint(.tbCarbsC)
+                }
+            }
+            Menu {
+                addMenuItems(meal: meal)
+            } label: {
+                Label("Add to \(meal.title.lowercased())", systemImage: "plus").font(.subheadline).foregroundColor(.tbGold)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: meal.icon).foregroundColor(.tbGold).frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(meal.title).font(.system(size: 16, weight: .semibold)).foregroundColor(.tbText)
+                    if !expanded.contains(meal) {
+                        Text(items.map(\.name).joined(separator: ", "))
+                            .font(.caption).foregroundColor(.tbMuted).lineLimit(1)
+                    }
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(tbFmt0(kcal)) kcal").font(.system(size: 15, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
+                    Text("P \(tbFmt0(protein))g").font(.caption).monospacedDigit().foregroundColor(.tbProteinC)
+                }
+            }
+        }
+    }
+
     // ── Add ──
+
+    /// The ways to add food; `meal` nil = the meal for the current time of day.
+    @ViewBuilder
+    private func addMenuItems(meal: TBMeal?) -> some View {
+        if TBCameraPicker.isAvailable {
+            Button { open(.aiCamera, meal) } label: { Label("Snap a meal (AI)", systemImage: "camera") }
+        }
+        Button { open(.aiEstimate, meal) } label: { Label("AI estimate from photos or text", systemImage: "sparkles") }
+        Button { open(.addFood, meal) } label: { Label("Search foods", systemImage: "magnifyingglass") }
+        Button { open(.quickAdd, meal) } label: { Label("Quick add calories", systemImage: "bolt.fill") }
+        if meal == nil {
+            Button { open(.newRecipe, nil) } label: { Label("New recipe", systemImage: "list.bullet.rectangle") }
+        }
+    }
+
+    private func open(_ s: Sheet, _ meal: TBMeal?) {
+        store.mealForNextAdd = meal
+        if let meal { expanded.insert(meal) }
+        sheet = s
+    }
 
     /// Floating + at the bottom right; the menu holds every way to add food.
     private var addButton: some View {
         Menu {
-            if TBCameraPicker.isAvailable {
-                Button { sheet = .aiCamera } label: { Label("Snap a meal (AI)", systemImage: "camera") }
-            }
-            Button { sheet = .aiEstimate } label: { Label("AI estimate from photos or text", systemImage: "sparkles") }
-            Button { sheet = .addFood } label: { Label("Search foods", systemImage: "magnifyingglass") }
-            Button { sheet = .quickAdd } label: { Label("Quick add calories", systemImage: "bolt.fill") }
-            Button { sheet = .newRecipe } label: { Label("New recipe", systemImage: "list.bullet.rectangle") }
+            addMenuItems(meal: nil)
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 24, weight: .semibold))
@@ -185,10 +246,6 @@ struct TBFoodView: View {
                 TBBar(segments: [(kcal / barMax, left < 0 ? .tbLossRed : .tbGold)])
                 TBBar(segments: [(energy.outKcal / barMax, .tbMuted),
                                  ((energy.projectedOutKcal - energy.outKcal) / barMax, Color.tbMuted.opacity(0.35))])
-                if isToday, energy.projectedOutKcal > energy.outKcal {
-                    Text("Target based on your usual \(tbFmt0(energy.projectedOutKcal)) kcal a day (NOOP, last 7 days)")
-                        .font(.caption).foregroundColor(.tbMuted)
-                }
             }
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -229,27 +286,13 @@ struct TBFoodView: View {
         .padding(.vertical, 6)
     }
 
-    /// Says which burn the target is built on, and how far the weight trend has moved it.
+    /// A short tag when the weight trend has moved the target; nothing otherwise.
+    @ViewBuilder
     private func calibrationNote(_ cal: TBCalibration, burn: Double, projected: Double) -> some View {
-        let text: String
-        let icon: String
         if cal.isActive {
-            let diff = burn - projected
-            let pctText = String(format: "%+.0f%%", (cal.factor - 1) * 100)
-            icon = "scalemass"
-            text = "Burn adjusted \(pctText) (\(tbSigned(diff)) kcal) from your weight trend: \(cal.loggedDays) logged days and \(cal.weighIns) weigh-ins in the last 4 weeks, trusted \(Int((cal.weight * 100).rounded()))%."
-        } else {
-            let needDays = max(TBCalibration.minLoggedDays - cal.loggedDays, 0)
-            let needWeighIns = max(TBCalibration.minWeighIns - cal.weighIns, 0)
-            var parts: [String] = []
-            if needDays > 0 { parts.append("\(needDays) more logged day\(needDays == 1 ? "" : "s")") }
-            if needWeighIns > 0 { parts.append("\(needWeighIns) more weigh-in\(needWeighIns == 1 ? "" : "s")") }
-            icon = "waveform.path.ecg"
-            text = parts.isEmpty
-                ? "Using the strap's burn estimate. It starts adjusting from your weight trend once your weigh-ins span 2 weeks, with one in the last 7 days."
-                : "Using the strap's burn estimate. It starts adjusting from your weight trend after \(parts.joined(separator: " and ")) (last 4 weeks)."
+            Label("\(String(format: "%+.0f%%", (cal.factor - 1) * 100)) from weight trend", systemImage: "scalemass")
+                .font(.caption).foregroundColor(.tbMuted)
         }
-        return Label(text, systemImage: icon).font(.caption).foregroundColor(.tbMuted)
     }
 
     private func pct(_ part: Double, _ total: Double) -> String {

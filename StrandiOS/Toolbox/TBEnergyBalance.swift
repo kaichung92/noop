@@ -306,7 +306,7 @@ struct TBEnergyHistory: View {
             .padding(.vertical, 4)
 
             summary(monthDays.filter { !$0.isToday }, factor: factor)
-        } header: { Text("History") } footer: { footnote }
+        } header: { Text("History") }
         .listRowBackground(Color.tbCard)
     }
 
@@ -475,11 +475,6 @@ struct TBEnergyHistory: View {
         }
     }
 
-    private var footnote: some View {
-        Text(map == .calories
-             ? "Green: ate at or under that day's target (NOOP's burn for the day minus your deficit). Amber to red: over it by up to 150, 400, or more kcal. Grey: no food logged, or no NOOP burn that day. Out is NOOP's own Calories figure, the same as the Today tile. Tap a day to open it."
-             : "Green: protein goal hit. Lighter green: 85%+. Amber: 60%+. Red: under 60%. Grey: no food logged. Tap a day to open it.")
-    }
 }
 
 // MARK: - Today tile

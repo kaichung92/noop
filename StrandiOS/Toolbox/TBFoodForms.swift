@@ -41,10 +41,6 @@ struct TBFoodFormView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if keepsBuiltInName {
-                    Section { Text("Your version replaces the built-in values. Touch and hold it later and choose Reset to default to undo.").font(.footnote).foregroundColor(.tbMuted) }
-                        .listRowBackground(Color.tbCard)
-                }
                 Section("Food") {
                     TextField("Name, e.g. Mum's fried rice", text: $name).disabled(keepsBuiltInName)
                         .foregroundColor(keepsBuiltInName ? .tbMuted : .tbText)
@@ -194,9 +190,7 @@ struct TBRecipeView: View {
                     }
                     .onDelete { ingredients.remove(atOffsets: $0) }
                     Button { picking = true } label: { Label("Add ingredient", systemImage: "plus.circle.fill").foregroundColor(.tbGold) }
-                } header: { Text("Ingredients") } footer: {
-                    if !ingredients.isEmpty { Text("Tap an ingredient to change the amount; swipe to remove.") }
-                }
+                } header: { Text("Ingredients") }
                 .listRowBackground(Color.tbCard)
 
                 if !ingredients.isEmpty {
@@ -271,15 +265,11 @@ struct TBGoalsView: View {
                     Picker("Calories", selection: $deficit) {
                         ForEach(TBEnergyTarget.options) { Text($0.label).tag($0.deficit) }
                     }
-                } footer: {
-                    Text("Your calorie target each day is what NOOP expects you to burn that day, minus this deficit (or plus the surplus). 0.5 kg a week ≈ 550 kcal a day.")
                 }
                 .listRowBackground(Color.tbCard)
                 Section {
                     TBNumberRow(title: "Protein", value: $protein, unit: "g")
                     TBNumberRow(title: "Sugar limit", value: $sugar, unit: "g")
-                } footer: {
-                    Text("Sugar counts all sugars, including fruit and milk. HPB suggests keeping sugar under about 10% of your calories (≈ 50 g on 2,000 kcal).")
                 }
                 .listRowBackground(Color.tbCard)
             }
@@ -301,5 +291,129 @@ struct TBGoalsView: View {
             .onAppear { protein = tbNum(store.proteinGoal); sugar = tbNum(store.sugarLimit) }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// Edit one logged item: name, meal, portion (scales the nutrition), nutrition, save to My foods, delete.
+struct TBLogEditView: View {
+    @Environment(TBCalorieStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let entry: TBLogEntry
+    let day: Date
+
+    @State private var name = ""
+    @State private var meal: TBMeal = .snack
+    @State private var amount = ""
+    @State private var scale = 1.0
+    @State private var kcal = ""
+    @State private var protein = ""
+    @State private var carbs = ""
+    @State private var fat = ""
+    @State private var sugar = ""
+    @State private var savedAs: String?
+    @State private var confirmDelete = false
+
+    private static let scales: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 2]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $name)
+                    Picker("Meal", selection: $meal) {
+                        ForEach(TBMeal.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
+                    }
+                }
+                .listRowBackground(Color.tbCard)
+
+                Section("Portion") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Self.scales, id: \.self) { s in
+                                Button { applyScale(s) } label: {
+                                    Text("×\(tbNum(s))").font(.subheadline.weight(.semibold)).monospacedDigit()
+                                        .padding(.horizontal, 12).padding(.vertical, 6)
+                                        .background(Capsule().fill(s == scale ? Color.tbGold : Color.tbCardAlt))
+                                        .foregroundColor(s == scale ? .tbOnGold : .tbText)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    TextField("Amount", text: $amount)
+                }
+                .listRowBackground(Color.tbCard)
+
+                Section("Nutrition") {
+                    TBNumberRow(title: "Calories", value: $kcal, unit: "kcal")
+                    TBNumberRow(title: "Protein", value: $protein, unit: "g")
+                    TBNumberRow(title: "Carbs", value: $carbs, unit: "g")
+                    TBNumberRow(title: "Fat", value: $fat, unit: "g")
+                    TBNumberRow(title: "Sugar", value: $sugar, unit: "g")
+                }
+                .listRowBackground(Color.tbCard)
+
+                Section {
+                    Button {
+                        savedAs = store.saveToMyFoods(edited)
+                    } label: {
+                        Label(savedAs.map { "Saved as \($0)" } ?? "Save to My foods",
+                              systemImage: savedAs == nil ? "star" : "star.fill")
+                    }
+                    .disabled(savedAs != nil || tbParse(kcal) == nil)
+                    Button("Remove from log", role: .destructive) { confirmDelete = true }
+                }
+                .listRowBackground(Color.tbCard)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.tbBg)
+            .navigationTitle("Edit")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { store.update(edited, on: day); dismiss() }
+                        .disabled(tbParse(kcal) == nil || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .confirmationDialog("Remove \(entry.name)?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Remove", role: .destructive) { store.remove(entry, on: day); dismiss() }
+            }
+            .onAppear(perform: load)
+        }
+    }
+
+    /// The entry as currently edited.
+    private var edited: TBLogEntry {
+        var e = entry
+        e.name = name.trimmingCharacters(in: .whitespaces)
+        e.meal = meal
+        e.amount = amount.trimmingCharacters(in: .whitespaces)
+        e.kcal = tbParse(kcal) ?? entry.kcal
+        e.protein = tbParse(protein)
+        e.carbs = tbParse(carbs)
+        e.fat = tbParse(fat)
+        e.sugar = tbParse(sugar)
+        return e
+    }
+
+    private func load() {
+        name = entry.name
+        meal = entry.mealOrDefault
+        amount = entry.amount
+        fill(1)
+    }
+
+    /// Scales the logged item's original nutrition and amount by `s`.
+    private func applyScale(_ s: Double) {
+        scale = s
+        amount = s == 1 ? entry.amount : "\(tbNum(s)) × \(entry.amount)"
+        fill(s)
+    }
+
+    private func fill(_ s: Double) {
+        func f(_ v: Double?) -> String { v.map { tbNum(($0 * s * 10).rounded() / 10) } ?? "" }
+        kcal = tbNum((entry.kcal * s).rounded())
+        protein = f(entry.protein); carbs = f(entry.carbs); fat = f(entry.fat); sugar = f(entry.sugar)
     }
 }

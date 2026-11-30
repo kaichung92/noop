@@ -83,10 +83,37 @@ final class TBCalorieStore {
 
     func entries(_ day: Date) -> [TBLogEntry] { logs[Self.dayFormat.string(from: day)] ?? [] }
 
+    /// The meal the next added item goes into (set when adding from a meal); nil = by time of day.
+    @ObservationIgnored var mealForNextAdd: TBMeal?
+
     func add(_ entry: TBLogEntry, on day: Date) {
         let key = Self.dayFormat.string(from: day)
-        logs[key, default: []].append(entry)
+        var e = entry
+        if e.meal == nil { e.meal = mealForNextAdd ?? TBMeal.forTime() }
+        logs[key, default: []].append(e)
         TBNutritionSync.sync(day: key, entries: logs[key] ?? [])
+    }
+
+    /// Replaces a logged item (matched by id) with its edited version.
+    func update(_ entry: TBLogEntry, on day: Date) {
+        let key = Self.dayFormat.string(from: day)
+        guard let i = logs[key]?.firstIndex(where: { $0.id == entry.id }) else { return }
+        logs[key]?[i] = entry
+        TBNutritionSync.sync(day: key, entries: logs[key] ?? [])
+    }
+
+    /// Saves a logged item as one of your foods (one serving = the logged amount). Replaces your own food
+    /// of the same name; a built-in name gets " (mine)" so the built-in stays. Returns the saved name.
+    @discardableResult
+    func saveToMyFoods(_ e: TBLogEntry) -> String {
+        var name = e.name.trimmingCharacters(in: .whitespaces)
+        let mine = customFoods.contains { $0.name == name && $0.custom && !$0.overridesBuiltIn }
+        if !mine && nameTaken(name) { name += " (mine)" }
+        let food = TBFood(name: name, category: TBFoodDB.custom, serving: e.amount.isEmpty ? "1 serving" : e.amount,
+                          grams: nil, kcal: e.kcal, protein: e.protein, carbs: e.carbs, fat: e.fat, sugar: e.sugar,
+                          custom: true)
+        saveFood(food, replacing: customFoods.contains { $0.name == name && $0.custom } ? name : nil)
+        return name
     }
 
     func remove(_ entry: TBLogEntry, on day: Date) {

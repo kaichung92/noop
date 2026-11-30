@@ -26,6 +26,9 @@ struct TBFoodPickerView: View {
         var id: String { existing?.name ?? "__new" }
     }
 
+    static let myFoods = "My foods"
+    private var chipLabels: [String] { store.customFoods.isEmpty ? store.labels : [Self.myFoods] + store.labels }
+
     private var isLogging: Bool { if case .log = mode { return true } else { return false } }
 
     private var matches: [TBFood] {
@@ -33,9 +36,11 @@ struct TBFoodPickerView: View {
         var foods = store.allFoods
         if case .ingredient(let exclude, _) = mode, let exclude { foods.removeAll { $0.name == exclude } }
         let filtered = foods.filter { f in
-            (category == nil || f.category == category) && words.allSatisfy { f.name.lowercased().contains($0) }
+            let inCategory = category == nil || (category == Self.myFoods ? f.custom : f.category == category)
+            return inCategory && words.allSatisfy { f.name.lowercased().contains($0) }
         }
-        guard let first = words.first else { return filtered }
+        // With no search, your own foods come first.
+        guard let first = words.first else { return filtered.filter(\.custom) + filtered.filter { !$0.custom } }
         // Best matches first: name starts with the search, then a word starts with it, then anywhere
         func rank(_ f: TBFood) -> Int {
             let n = f.name.lowercased()
@@ -50,7 +55,7 @@ struct TBFoodPickerView: View {
         NavigationStack {
             List {
                 Section {
-                    TBChipRow(options: store.labels, selected: $category)
+                    TBChipRow(options: chipLabels, selected: $category)
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                         .listRowBackground(Color.clear)
                 }
@@ -62,8 +67,6 @@ struct TBFoodPickerView: View {
                         Button { amountFor = f } label: { row(f) }
                             .contextMenu { menu(for: f) }
                     }
-                } footer: {
-                    Text("\(matches.count) food\(matches.count == 1 ? "" : "s") · touch and hold a food to edit it")
                 }
                 .listRowBackground(Color.tbCard)
             }

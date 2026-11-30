@@ -49,9 +49,7 @@ struct TBBodyView: View {
                     }
                     .swipeActions { Button("Delete", role: .destructive) { body_.delete(e.date) } }
                 }
-            } header: { Text("Weigh-ins") } footer: {
-                if !entries.isEmpty { Text("Swipe a weigh-in to delete it.") }
-            }
+            } header: { Text("Weigh-ins") }
             .listRowBackground(Color.tbCard)
         }
         .scrollContentBackground(.hidden)
@@ -117,13 +115,6 @@ struct TBBodyView: View {
                 TBStat(label: "Goal lean mass", value: "\(tbFmt1(targetLean)) kg",
                        sub: nowLean.map { change(targetLean - $0, unit: " kg", verbs: ("to gain", "to lose"), keep: true) },
                        size: 18)
-            }
-            if let nowLean, targetLean - nowLean > 0.5 {
-                Text("Hitting both means gaining about \(tbFmt1(targetLean - nowLean)) kg of lean mass while losing fat.")
-                    .font(.caption).foregroundColor(.tbMuted)
-            } else if let nowLean, nowLean - targetLean > 0.5 {
-                Text("Your goal weight at \(tbNum(targetFat))% means \(tbFmt1(nowLean - targetLean)) kg less lean mass than now. At your current lean mass, \(tbNum(targetFat))% would be \(tbFmt1(TBBodyStore.weightAtFat(lean: nowLean, fatPercent: targetFat))) kg.")
-                    .font(.caption).foregroundColor(.tbMuted)
             }
         }
     }
@@ -199,7 +190,7 @@ struct TBWeighInView: View {
                         TextField("—", text: $fat).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
                         Text("%").foregroundColor(.tbMuted)
                     }
-                } footer: { Text("One weigh-in per day; logging the same day again replaces it.") }
+                }
                 .listRowBackground(Color.tbCard)
                 if let error { Text(error).foregroundColor(.tbLossRed).listRowBackground(Color.clear) }
             }
@@ -249,8 +240,6 @@ struct TBBodyGoalView: View {
                         TextField("—", text: $fat).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
                         Text("%").foregroundColor(.tbMuted)
                     }
-                } footer: {
-                    Text("Set either or both. With both, the Body screen shows the fat and lean mass that goal means. With body fat only, the target weight comes from your current lean mass, assuming only fat changes. Leave a field empty to clear it.")
                 }
                 .listRowBackground(Color.tbCard)
             }

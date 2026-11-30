@@ -37,8 +37,7 @@ struct TBImportView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("Copy gym.json and body.json from the Android Toolbox (its app files folder) to your iPhone, e.g. via Google Drive or AirDrop from a computer, then pick them here. New exercises, workout days and weigh-ins are added; days already logged on this iPhone are kept.")
-                        .font(.footnote).foregroundColor(.tbMuted)
+                    Text("gym.json and body.json from Android Toolbox").font(.footnote).foregroundColor(.tbMuted)
                     Button { picking = true } label: {
                         Label("Choose files", systemImage: "doc.badge.plus").foregroundColor(.tbGold)
                     }

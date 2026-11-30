@@ -340,8 +340,7 @@ struct TBAIEstimateView: View {
             Form {
                 if !hasKey {
                     Section {
-                        Text("Add an Anthropic API key first, here or in NOOP's Coach settings (with Anthropic as the provider). It stays on this iPhone, in the Keychain.")
-                            .font(.footnote).foregroundColor(.tbMuted)
+                        Text("No Anthropic API key set.").font(.footnote).foregroundColor(.tbMuted)
                         Button("Open AI settings") { showSettings = true }
                     }
                     .listRowBackground(Color.tbCard)
@@ -380,9 +379,7 @@ struct TBAIEstimateView: View {
                     TextField("Describe it (optional), e.g. chicken rice, extra chicken, less rice",
                               text: $description, axis: .vertical)
                         .lineLimit(2...5)
-                } header: { Text("Meal") } footer: {
-                    Text("Up to 4 photos of the same meal. Using \(TBAISettings.model.label).")
-                }
+                } header: { Text("Meal") }
                 .listRowBackground(Color.tbCard)
 
                 Section {
@@ -551,9 +548,7 @@ struct TBAISettingsView: View {
                     SecureField(saved ? "Replace with a new key" : "sk-ant-…", text: $key)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                } header: { Text("Anthropic API key") } footer: {
-                    Text("Leave this empty to use the key you set in NOOP's Coach (only when Coach's provider is Anthropic). A key saved here is used instead and only for food estimates. Keys stay in this iPhone's Keychain and are only sent to Anthropic. Each estimate is billed to your Anthropic account.")
-                }
+                } header: { Text("Anthropic API key") }
                 .listRowBackground(Color.tbCard)
 
                 Section {
