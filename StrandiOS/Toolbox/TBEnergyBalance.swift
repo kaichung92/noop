@@ -5,14 +5,14 @@ import WhoopStore
 
 // MARK: - Math
 
-/// Where a day's "out" figure came from.
+/// Where a day's "out" figure came from. Always NOOP's own Calories figure, never computed here.
 enum TBBurnSource {
-    /// The strap's whole-day heart-rate estimate.
-    case strap
-    /// The strap's estimate was below resting metabolism (strap off part of the day), so resting was used.
-    case restingFloor
-    /// No strap data that day: resting metabolism only.
-    case restingOnly
+    /// Apple Health active energy imported into NOOP (what NOOP's Calories tile shows first).
+    case appleHealth
+    /// NOOP's heart-rate estimate from the strap.
+    case noop
+    /// NOOP has no calories figure for that day.
+    case none
 }
 
 /// One day of calories in vs out.
@@ -20,37 +20,22 @@ struct TBEnergyDay: Identifiable {
     let day: String
     /// Food logged in Toolbox, nil when nothing was logged.
     let inKcal: Double?
-    /// Burn so far (today) or for the whole day (past days).
+    /// NOOP's Calories figure for the day, exactly as its Today tile shows it (0 when it has none).
     let outKcal: Double
-    /// Today only: burn so far plus resting burn until midnight. Equals `outKcal` for past days.
+    /// The burn the day's target is built on. Past days: `outKcal`. Today: the larger of `outKcal` and
+    /// your recent average NOOP calories, since today's figure is still accumulating.
     let projectedOutKcal: Double
     let source: TBBurnSource
     let isToday: Bool
 
     var id: String { day }
     /// In minus projected out. Negative = deficit. Nil when no food was logged.
-    var net: Double? { inKcal.map { $0 - projectedOutKcal } }
+    var net: Double? { source == .none ? nil : inKcal.map { $0 - projectedOutKcal } }
 }
 
 enum TBEnergyMath {
     /// kcal in one kg of body weight change (the usual 7,700 kcal/kg rule of thumb).
     static let kcalPerKg = 7_700.0
-
-    /// Resting metabolism per day: revised Harris–Benedict, the same equation NOOP's calorie model uses.
-    static func bmr(weightKg: Double, heightCm: Double, age: Double, sex: String) -> Double {
-        let h = heightCm / 100
-        let v: Double
-        switch sex.lowercased() {
-        case "male":   v = 88.362 + 13.397 * weightKg + 479.9 * h - 5.677 * age
-        case "female": v = 447.593 + 9.247 * weightKg + 309.8 * h - 4.33 * age
-        default:       v = 267.9775 + 11.322 * weightKg + 394.85 * h - 5.0035 * age
-        }
-        return max(0, v)
-    }
-
-    /// Resting metabolism from lean mass (Katch–McArdle). More accurate than a weight-only formula
-    /// when body fat is known, especially for people carrying more muscle than average.
-    static func bmrKatchMcArdle(leanKg: Double) -> Double { max(0, 370 + 21.6 * leanKg) }
 
     /// Your real average daily burn, from what you ate and what the scale did:
     /// average intake minus the energy your weight change accounts for.
@@ -71,27 +56,6 @@ enum TBEnergyMath {
         guard strap > 0, observed > 0 else { return 1 }
         let ratio = min(max(observed / strap, 0.7), 1.3)
         return 1 + weight * (ratio - 1)
-    }
-
-    /// Fraction of `now`'s local day already gone, 0...1.
-    static func elapsedFraction(_ now: Date, calendar: Calendar = .current) -> Double {
-        let start = calendar.startOfDay(for: now)
-        return min(max(now.timeIntervalSince(start) / 86_400, 0), 1)
-    }
-
-    /// Builds one day. `strapKcal` is NOOP's stored whole-day estimate for that day.
-    static func day(_ key: String, inKcal: Double?, strapKcal: Double?, bmr: Double,
-                    isToday: Bool, elapsed: Double) -> TBEnergyDay {
-        let restingSoFar = bmr * (isToday ? elapsed : 1)
-        let out: Double, source: TBBurnSource
-        if let s = strapKcal, s > 0 {
-            if s >= restingSoFar { out = s; source = .strap } else { out = restingSoFar; source = .restingFloor }
-        } else {
-            out = restingSoFar; source = .restingOnly
-        }
-        let projected = isToday ? out + bmr * (1 - elapsed) : out
-        return TBEnergyDay(day: key, inKcal: inKcal, outKcal: out, projectedOutKcal: projected,
-                           source: source, isToday: isToday)
     }
 
     /// How much more to eat to land on `deficit` (positive = deficit target), given the day's
@@ -120,12 +84,6 @@ struct TBCalibration {
     let strapBurn: Double
 
     var isActive: Bool { weight > 0 }
-}
-
-/// Where the resting-burn figure comes from.
-enum TBRestingSource {
-    case leanMass(fatPercent: Double)
-    case weightOnly
 }
 
 // MARK: - Settings
@@ -164,42 +122,10 @@ struct TBEnergyData {
     let food: TBCalorieStore
     let bodyStore: TBBodyStore
 
-    /// Latest 7-day average weigh-in, else the profile weight.
-    var weightKg: Double {
-        (TBBodyStore.rollingAverage(bodyStore.entries) { $0.weight }.last ?? nil) ?? profile.weightKg
-    }
-
-    /// 7-day average body fat at the latest weigh-in that has one, if it is from the last 30 days.
-    var recentFatPercent: Double? {
-        let withFat = bodyStore.entries.filter { $0.fat != nil }
-        guard let last = withFat.last,
-              TBBodyStore.dayNumber(TBCalorieStore.dayFormat.string(from: Date())) - TBBodyStore.dayNumber(last.date) <= 30
-        else { return nil }
-        return TBBodyStore.rollingAverage(withFat) { $0.fat }.last ?? nil
-    }
-
-    /// `recentFatPercent` when it is a plausible reading.
-    private var usableFatPercent: Double? {
-        recentFatPercent.flatMap { $0 > 2 && $0 < 70 ? $0 : nil }
-    }
-
-    var restingSource: TBRestingSource {
-        if let fat = usableFatPercent { return .leanMass(fatPercent: fat) }
-        return .weightOnly
-    }
-
-    /// Resting burn per day: Katch–McArdle from lean mass when body fat is known, else Harris–Benedict.
-    var bmr: Double {
-        if let fat = usableFatPercent {
-            return TBEnergyMath.bmrKatchMcArdle(leanKg: weightKg * (1 - fat / 100))
-        }
-        return TBEnergyMath.bmr(weightKg: weightKg, heightCm: profile.heightCm, age: Double(profile.age), sex: profile.sex)
-    }
-
     /// The weight-trend correction, from the last 28 completed days.
     func calibration(now: Date = Date()) -> TBCalibration {
         let window = days(TBCalibration.windowDays + 1, now: now).filter { !$0.isToday }
-        let logged = window.filter { $0.inKcal != nil }
+        let logged = window.filter { $0.inKcal != nil && $0.source != .none }
         let n = Double(logged.count)
         let avgIn = n > 0 ? logged.reduce(0) { $0 + ($1.inKcal ?? 0) } / n : 0
         let strap = n > 0 ? logged.reduce(0) { $0 + $1.outKcal } / n : 0
@@ -227,40 +153,60 @@ struct TBEnergyData {
 
     /// The last `count` days, oldest first, ending on NOOP's current day.
     func days(_ count: Int, now: Date = Date()) -> [TBEnergyDay] {
-        let cal = Calendar.current
-        let strap = strapByDay
         let todayKey = self.todayKey(now: now)
         guard let base = TBDay.date(todayKey) else { return [] }
-        return (0..<count).reversed().compactMap { back in
-            cal.date(byAdding: .day, value: -back, to: base).map {
-                energy(on: $0, now: now, todayKey: todayKey, strap: strap)
-            }
+        let sources = burnSources
+        // Today's target needs the week before the range too, so build 7 extra days and drop them.
+        let all = (0..<(count + 7)).reversed().compactMap { back -> TBEnergyDay? in
+            Calendar.current.date(byAdding: .day, value: -back, to: base)
+                .map { energy(on: $0, todayKey: todayKey, sources: sources, typical: nil) }
+        }
+        let typical = TBEnergyMath.typical(all)
+        return all.suffix(count).map { d in
+            d.isToday ? energy(on: TBDay.date(d.day) ?? base, todayKey: todayKey, sources: sources, typical: typical) : d
         }
     }
 
     /// One day's in / out.
     func energy(on date: Date, now: Date = Date()) -> TBEnergyDay {
-        energy(on: date, now: now, todayKey: todayKey(now: now), strap: strapByDay)
+        let todayKey = self.todayKey(now: now)
+        if TBCalorieStore.dayFormat.string(from: date) >= todayKey { return today(now: now) }
+        return energy(on: date, todayKey: todayKey, sources: burnSources, typical: nil)
     }
 
-    func today(now: Date = Date()) -> TBEnergyDay {
-        let key = todayKey(now: now)
-        return energy(on: TBDay.date(key) ?? now, now: now, todayKey: key, strap: strapByDay)
+    func today(now: Date = Date()) -> TBEnergyDay { days(1, now: now).last! }
+
+    /// NOOP's calories per day: imported Apple Health active energy, and its own heart-rate estimate.
+    private var burnSources: (apple: [String: Double], noop: [String: Double]) {
+        var noop: [String: Double] = [:]
+        for row in repo.days { if let k = row.activeKcalEst { noop[row.day] = k } }
+        return (TBAppleCalories.shared.byDay, noop)
     }
 
-    private var strapByDay: [String: Double?] {
-        Dictionary(repo.days.map { ($0.day, $0.activeKcalEst) }, uniquingKeysWith: { a, b in a ?? b })
-    }
-
-    private func energy(on date: Date, now: Date, todayKey: String, strap: [String: Double?]) -> TBEnergyDay {
+    private func energy(on date: Date, todayKey: String, sources: (apple: [String: Double], noop: [String: Double]),
+                        typical: Double?) -> TBEnergyDay {
         let key = TBCalorieStore.dayFormat.string(from: date)
         let logged = food.logs[key] ?? []
         let inKcal = logged.isEmpty ? nil : logged.reduce(0) { $0 + $1.kcal }
-        // How much of this day has passed. NOOP's day can still be open after midnight; then it is ~all gone.
-        let start = Calendar.current.startOfDay(for: date)
-        let elapsed = min(max(now.timeIntervalSince(start) / 86_400, 0), 1)
-        return TBEnergyMath.day(key, inKcal: inKcal, strapKcal: strap[key] ?? nil, bmr: bmr,
-                                isToday: key >= todayKey, elapsed: elapsed)
+        return TBEnergyMath.day(key, inKcal: inKcal, appleKcal: sources.apple[key], noopKcal: sources.noop[key],
+                                isToday: key >= todayKey, typicalKcal: typical)
+    }
+}
+
+/// Imported Apple Health active energy per day, the first thing NOOP's Calories tile shows. Loaded from
+/// the store asynchronously; views call `refresh` and redraw when it lands.
+@Observable
+final class TBAppleCalories {
+    static let shared = TBAppleCalories()
+    private(set) var byDay: [String: Double] = [:]
+
+    @MainActor
+    func refresh(_ repo: Repository) async {
+        var next: [String: Double] = [:]
+        for row in await repo.appleDailyRows(days: 120) {
+            if let k = row.activeKcal { next[row.day] = max(next[row.day] ?? 0, k) }
+        }
+        if next != byDay { byDay = next }
     }
 }
 
@@ -353,9 +299,11 @@ struct TBEnergyHistory: View {
                         .foregroundStyle(by: .value("Series", "In"))
                         .position(by: .value("Series", "In"))
                 }
-                BarMark(x: .value("Day", tbShortDay(d.day)), y: .value("kcal", d.projectedOutKcal))
-                    .foregroundStyle(by: .value("Series", "Out"))
-                    .position(by: .value("Series", "Out"))
+                if d.source != .none {
+                    BarMark(x: .value("Day", tbShortDay(d.day)), y: .value("kcal", d.outKcal))
+                        .foregroundStyle(by: .value("Series", "Out"))
+                        .position(by: .value("Series", "Out"))
+                }
             }
         }
         .chartForegroundStyleScale(["In": Color.tbGold, "Out": Color.tbMuted])
@@ -387,7 +335,7 @@ struct TBEnergyHistory: View {
 
     private func averages(_ days: [TBEnergyDay], _ macros: [MacroDay]) -> some View {
         // Completed days with food logged; today is still in progress.
-        let logged = days.filter { !$0.isToday && $0.inKcal != nil }
+        let logged = days.filter { !$0.isToday && $0.inKcal != nil && $0.source != .none }
         let keys = Set(logged.map(\.day))
         let done = macros.filter { keys.contains($0.day) }
         let n = max(Double(logged.count), 1)
@@ -435,11 +383,11 @@ struct TBEnergyHistory: View {
     private func row(_ d: TBEnergyDay) -> some View {
         let entries = data.food.logs[d.day] ?? []
         let protein = entries.reduce(0) { $0 + ($1.protein ?? 0) }
-        let net: Double? = d.isToday ? d.inKcal.map { $0 - d.outKcal } : d.net
+        let net: Double? = d.source == .none ? nil : (d.isToday ? d.inKcal.map { $0 - d.outKcal } : d.net)
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(d.isToday ? "Today" : tbShortDay(d.day)).font(.subheadline.weight(.semibold))
-                Text("In \(d.inKcal.map(tbFmt0) ?? "—") · Out \(tbFmt0(d.outKcal))\(d.isToday ? " so far" : "")\(d.source == .strap ? "" : "*")\(entries.isEmpty ? "" : " · P \(tbFmt0(protein)) g")")
+                Text("In \(d.inKcal.map(tbFmt0) ?? "—") · Out \(d.source == .none ? "—" : tbFmt0(d.outKcal))\(d.isToday && d.source != .none ? " so far" : "")\(entries.isEmpty ? "" : " · P \(tbFmt0(protein)) g")")
                     .font(.caption).foregroundColor(.tbMuted)
             }
             Spacer()
@@ -456,12 +404,7 @@ struct TBEnergyHistory: View {
     }
 
     private var footnote: some View {
-        let resting: String
-        switch data.restingSource {
-        case .leanMass(let fat): resting = "\(tbFmt0(data.bmr)) kcal/day from your lean mass at \(tbFmt1(data.weightKg)) kg and \(tbNum((fat * 10).rounded() / 10))% body fat"
-        case .weightOnly: resting = "\(tbFmt0(data.bmr)) kcal/day at \(tbFmt1(data.weightKg)) kg; log body fat for a lean-mass figure"
-        }
-        return Text("Out is NOOP's heart-rate estimate of your whole-day burn (resting + active). * means the strap was off for much of the day, so your resting burn (\(resting)) was used instead. Estimates, not lab measurements.")
+        Text("Out is NOOP's own Calories figure, the same number as the Calories tile on Today: Apple Health active energy if you import it, else NOOP's heart-rate estimate from the strap. Nothing is added or estimated on top. Today's target uses your average NOOP calories over the last 7 days until today's figure passes it.")
     }
 }
 
@@ -488,7 +431,7 @@ struct TBEnergyTile: View {
         } label: {
             HStack(spacing: 14) {
                 figure("In", tbFmt0(t.inKcal ?? 0), .tbGold)
-                figure("Out", tbFmt0(t.outKcal), .tbMuted)
+                figure("Out", t.source == .none ? "—" : tbFmt0(t.outKcal), .tbMuted)
                 figure("Protein", "\(tbFmt0(protein))g", .tbProteinC)
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 2) {
@@ -506,7 +449,8 @@ struct TBEnergyTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .task(id: "\(t.day)|\(t.inKcal ?? 0)|\(Int(t.outKcal))|\(Int(left))|\(Int(protein))") {
+        .task(id: "\(t.day)|\(t.inKcal ?? 0)|\(Int(t.outKcal))|\(Int(left))|\(Int(protein))|\(repo.days.count)") {
+            await TBAppleCalories.shared.refresh(repo)
             TBCaloriesWidgetPublisher.publish(data)
         }
         .accessibilityLabel("Calories: \(tbFmt0(t.inKcal ?? 0)) in, \(tbFmt0(t.outKcal)) out, \(tbFmt0(protein)) grams protein, \(tbFmt0(abs(left))) \(left >= 0 ? "left to eat" : "over")")

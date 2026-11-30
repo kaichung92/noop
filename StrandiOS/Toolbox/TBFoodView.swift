@@ -107,7 +107,10 @@ struct TBFoodView: View {
                 }
             }
         }
-        .task(id: widgetKey) { TBCaloriesWidgetPublisher.publish(data, deficit: deficit) }
+        .task(id: widgetKey) {
+            await TBAppleCalories.shared.refresh(repo)
+            TBCaloriesWidgetPublisher.publish(data, deficit: deficit)
+        }
         .onChange(of: sheet == nil) { _, closed in if closed { deficit = TBEnergyTarget.deficit } }
         .confirmationDialog("Clear this day's log?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { store.clear(day) }
@@ -173,17 +176,17 @@ struct TBFoodView: View {
             // In vs out
             HStack(alignment: .top) {
                 TBStat(label: "In", value: tbFmt0(kcal), sub: "kcal eaten", color: .tbGold, size: 24)
-                TBStat(label: "Out", value: tbFmt0(energy.outKcal),
-                       sub: isToday ? "burned so far" : "burned\(energy.source == .strap ? "" : "*")", size: 24)
-                TBStat(label: "Net", value: entries.isEmpty ? "—" : tbSigned(kcal - energy.outKcal),
+                TBStat(label: "Out", value: energy.source == .none ? "—" : tbFmt0(energy.outKcal),
+                       sub: energy.source == .none ? "no NOOP data" : (isToday ? "burned so far" : "burned"), size: 24)
+                TBStat(label: "Net", value: entries.isEmpty || energy.source == .none ? "—" : tbSigned(kcal - energy.outKcal),
                        sub: isToday ? "so far" : "for the day", size: 24)
             }
             VStack(alignment: .leading, spacing: 4) {
                 TBBar(segments: [(kcal / barMax, left < 0 ? .tbLossRed : .tbGold)])
                 TBBar(segments: [(energy.outKcal / barMax, .tbMuted),
                                  ((energy.projectedOutKcal - energy.outKcal) / barMax, Color.tbMuted.opacity(0.35))])
-                if isToday {
-                    Text("Projected burn for the day: \(tbFmt0(energy.projectedOutKcal)) kcal")
+                if isToday, energy.projectedOutKcal > energy.outKcal {
+                    Text("Target based on your usual \(tbFmt0(energy.projectedOutKcal)) kcal a day (NOOP, last 7 days)")
                         .font(.caption).foregroundColor(.tbMuted)
                 }
             }
