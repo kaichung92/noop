@@ -72,7 +72,7 @@ struct CaloriesBalanceBar: View {
     let net: Double?
     /// Target net (−deficit).
     let target: Double
-    var height: CGFloat = 12
+    var height: CGFloat = 6
 
     var body: some View {
         GeometryReader { geo in
@@ -80,21 +80,28 @@ struct CaloriesBalanceBar: View {
             let range = max(1_000, abs(net ?? 0) + 150, abs(target) + 150)
             let x: (Double) -> CGFloat = { CGFloat((min(max($0, -range), range) + range) / (2 * range)) * w }
             ZStack(alignment: .leading) {
-                Capsule().fill(StrandPalette.surfaceInset)
-                if let net {
-                    let a = x(min(net, 0)), b = x(max(net, 0))
-                    Rectangle()
-                        .fill(net <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical)
-                        .frame(width: max(b - a, 0))
-                        .offset(x: a)
+                // Track and fill, clipped to the rounded bar.
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(StrandPalette.surfaceInset)
+                    if let net {
+                        let a = x(min(net, 0)), b = x(max(net, 0))
+                        Rectangle()
+                            .fill(net <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical)
+                            .frame(width: max(b - a, 0))
+                            .offset(x: a)
+                    }
                 }
-                Rectangle().fill(StrandPalette.textTertiary)
-                    .frame(width: 2, height: height + 8).offset(x: x(0) - 1)
-                Rectangle().fill(StrandPalette.textPrimary)
-                    .frame(width: 2, height: height + 8).offset(x: x(target) - 1)
+                .frame(height: height)
+                .clipShape(Capsule())
+                // Zero line and target tick stand a little proud of the bar.
+                Capsule().fill(StrandPalette.textTertiary)
+                    .frame(width: 2, height: height + 6).offset(x: x(0) - 1)
+                Capsule().fill(StrandPalette.textPrimary)
+                    .frame(width: 2, height: height + 6).offset(x: x(target) - 1)
             }
+            .frame(maxHeight: .infinity)
         }
-        .frame(height: height)
+        .frame(height: height + 6)
         .accessibilityHidden(true)
     }
 }
@@ -129,24 +136,31 @@ struct CaloriesCardContent: View {
                     .foregroundStyle(balance.net.map { $0 <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical }
                                      ?? StrandPalette.textSecondary)
                     .lineLimit(1).minimumScaleFactor(0.7)
-                CaloriesBalanceBar(net: balance.net, target: -balance.deficit, height: compact ? 10 : 12)
-                HStack {
-                    Text("In \(caloriesFmt(balance.inKcal))")
-                    Spacer(minLength: 4)
-                    Text(outText)
-                }
-                .font(.system(size: 11)).monospacedDigit()
-                .foregroundStyle(StrandPalette.textSecondary)
-                .lineLimit(1).minimumScaleFactor(0.8)
+                Text(detailText)
+                    .font(.system(size: 11)).monospacedDigit()
+                    .foregroundStyle(StrandPalette.textSecondary)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                CaloriesBalanceBar(net: balance.net, target: -balance.deficit, height: compact ? 5 : 6)
+                    .padding(.top, 2)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    /// NOOP's figure so far; when the balance uses a bigger day estimate, that too.
-    private var outText: String {
-        guard let out = balance.outKcal else { return "Out —" }
-        if let burn = balance.burnKcal, burn - out >= 50 { return "Out \(caloriesFmt(out)) · day ~\(caloriesFmt(burn))" }
-        return "Out \(caloriesFmt(out))"
+    /// "In 1,475 · Out 2,093 · target −550". Out is NOOP's figure so far; when the balance uses a bigger
+    /// day estimate, that is shown too.
+    private var detailText: String {
+        var parts = ["In \(caloriesFmt(balance.inKcal))"]
+        if let out = balance.outKcal {
+            if let burn = balance.burnKcal, burn - out >= 50 {
+                parts.append("Out \(caloriesFmt(out)) (~\(caloriesFmt(burn)))")
+            } else {
+                parts.append("Out \(caloriesFmt(out))")
+            }
+        } else {
+            parts.append("Out —")
+        }
+        parts.append("target \(caloriesSigned(-balance.deficit))")
+        return parts.joined(separator: " · ")
     }
 }
