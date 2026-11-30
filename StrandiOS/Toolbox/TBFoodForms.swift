@@ -344,6 +344,25 @@ struct TBLogEditView: View {
                 }
                 .listRowBackground(Color.tbCard)
 
+                if let parts = entry.parts, !parts.isEmpty {
+                    Section("Breakdown") {
+                        ForEach(Array(parts.enumerated()), id: \.offset) { _, p in
+                            let s = scale
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(p.name).font(.subheadline)
+                                    tbMacroText(p.amount, p.protein.map { $0 * s }, p.carbs.map { $0 * s },
+                                                p.fat.map { $0 * s }, p.sugar.map { $0 * s })
+                                        .font(.caption).monospacedDigit()
+                                }
+                                Spacer()
+                                Text("\(tbFmt0(p.kcal * s))").font(.subheadline).monospacedDigit().foregroundColor(.tbGold)
+                            }
+                        }
+                    }
+                    .listRowBackground(Color.tbCard)
+                }
+
                 Section("Nutrition") {
                     TBNumberRow(title: "Calories", value: $kcal, unit: "kcal")
                     TBNumberRow(title: "Protein", value: $protein, unit: "g")
@@ -394,6 +413,7 @@ struct TBLogEditView: View {
         e.carbs = tbParse(carbs)
         e.fat = tbParse(fat)
         e.sugar = tbParse(sugar)
+        e.parts = entry.parts?.map { $0.scaled(scale) }
         return e
     }
 

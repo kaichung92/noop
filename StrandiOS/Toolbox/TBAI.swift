@@ -341,6 +341,8 @@ struct TBAIEstimateView: View {
     @State private var corrections: [String] = []
     @State private var correction = ""
     @State private var editingItem: TBItemEstimate?
+    @State private var meal: TBMeal = .forTime()
+    @State private var showBreakdown = false
     @State private var included: Set<UUID> = []
     @State private var error: String?
     @State private var showSettings = false
@@ -423,12 +425,20 @@ struct TBAIEstimateView: View {
                     Section {
                         if result.items.isEmpty {
                             Text("No food found.").foregroundColor(.tbMuted)
+                        } else {
+                            DisclosureGroup(isExpanded: $showBreakdown) {
+                                ForEach(result.items) { item in
+                                    itemRow(item)
+                                }
+                            } label: {
+                                mealSummary(result)
+                            }
                         }
-                        ForEach(result.items) { item in
-                            itemRow(item)
+                        Picker("Meal", selection: $meal) {
+                            ForEach(TBMeal.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
                         }
-                    } header: { Text(result.mealName) } footer: {
-                        if !result.notes.isEmpty { Text(result.notes) }
+                    } footer: {
+                        if showBreakdown, !result.notes.isEmpty { Text(result.notes) }
                     }
                     .listRowBackground(Color.tbCard)
 
@@ -452,16 +462,6 @@ struct TBAIEstimateView: View {
                     } header: { Text("Correct it") }
                     .listRowBackground(Color.tbCard)
 
-                    if !result.items.isEmpty {
-                        Section {
-                            let chosen = result.items.filter { included.contains($0.id) }
-                            Text("\(tbFmt0(chosen.reduce(0) { $0 + $1.kcal })) kcal")
-                                .font(.system(size: 30, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
-                            TBMacroPanel(protein: chosen.reduce(0) { $0 + $1.protein }, carbs: chosen.reduce(0) { $0 + $1.carbs },
-                                         fat: chosen.reduce(0) { $0 + $1.fat }, sugar: chosen.reduce(0) { $0 + $1.sugar })
-                        } header: { Text("Selected") }
-                        .listRowBackground(Color.tbCard)
-                    }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -491,6 +491,7 @@ struct TBAIEstimateView: View {
             }
             .onChange(of: picks) { _, newPicks in loadPhotos(newPicks) }
             .onAppear {
+                meal = store.mealForNextAdd ?? .forTime()
                 if startWithCamera, !openedCamera, TBCameraPicker.isAvailable {
                     openedCamera = true
                     // Wait for this sheet to finish sliding up; presenting during it is dropped.
@@ -571,11 +572,44 @@ struct TBAIEstimateView: View {
         }
     }
 
+    /// The meal as one row: name, item count, total calories and macros of the ticked items.
+    private func mealSummary(_ result: TBMealEstimate) -> some View {
+        let chosen = result.items.filter { included.contains($0.id) }
+        let n = chosen.count
+        return HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(result.mealName).font(.headline).foregroundColor(.tbText)
+                tbMacroText(n == result.items.count ? "\(n) item\(n == 1 ? "" : "s")" : "\(n) of \(result.items.count) items",
+                            chosen.reduce(0) { $0 + $1.protein }, chosen.reduce(0) { $0 + $1.carbs },
+                            chosen.reduce(0) { $0 + $1.fat }, chosen.reduce(0) { $0 + $1.sugar })
+                    .font(.caption).monospacedDigit()
+            }
+            Spacer()
+            Text("\(tbFmt0(chosen.reduce(0) { $0 + $1.kcal })) kcal")
+                .font(.headline).monospacedDigit().foregroundColor(.tbGold)
+        }
+    }
+
+    /// Logs the ticked items as one grouped line (with the breakdown kept), or a single item as itself.
     private func addToLog() {
         guard let result else { return }
-        for item in result.items where included.contains(item.id) {
+        let chosen = result.items.filter { included.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        if chosen.count == 1, let item = chosen.first {
             store.add(TBLogEntry(name: item.name, amount: item.portion.isEmpty ? "AI estimate" : item.portion,
-                                 kcal: item.kcal, protein: item.protein, carbs: item.carbs, fat: item.fat, sugar: item.sugar),
+                                 kcal: item.kcal, protein: item.protein, carbs: item.carbs, fat: item.fat,
+                                 sugar: item.sugar, meal: meal),
+                      on: day)
+        } else {
+            let parts = chosen.map {
+                TBLogPart(name: $0.name, amount: $0.portion, kcal: $0.kcal, protein: $0.protein,
+                          carbs: $0.carbs, fat: $0.fat, sugar: $0.sugar)
+            }
+            store.add(TBLogEntry(name: result.mealName, amount: "\(chosen.count) items",
+                                 kcal: chosen.reduce(0) { $0 + $1.kcal },
+                                 protein: chosen.reduce(0) { $0 + $1.protein }, carbs: chosen.reduce(0) { $0 + $1.carbs },
+                                 fat: chosen.reduce(0) { $0 + $1.fat }, sugar: chosen.reduce(0) { $0 + $1.sugar },
+                                 meal: meal, parts: parts),
                       on: day)
         }
         dismiss()

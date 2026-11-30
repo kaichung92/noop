@@ -101,6 +101,22 @@ enum TBMeal: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// One part of a grouped log item (e.g. one food in an AI-estimated meal).
+struct TBLogPart: Codable, Hashable {
+    var name: String
+    var amount: String
+    var kcal: Double
+    var protein: Double?
+    var carbs: Double?
+    var fat: Double?
+    var sugar: Double?
+
+    func scaled(_ s: Double) -> TBLogPart {
+        TBLogPart(name: name, amount: amount, kcal: kcal * s, protein: protein.map { $0 * s },
+                  carbs: carbs.map { $0 * s }, fat: fat.map { $0 * s }, sugar: sugar.map { $0 * s })
+    }
+}
+
 /// One line in a day's log, with nutrition already worked out for the amount eaten.
 struct TBLogEntry: Codable, Hashable, Identifiable {
     var id = UUID()
@@ -113,6 +129,8 @@ struct TBLogEntry: Codable, Hashable, Identifiable {
     var sugar: Double?
     /// Nil on items logged before meals existed; shown under Snacks.
     var meal: TBMeal? = nil
+    /// The breakdown of a grouped item (an AI-estimated meal logged as one line); nil for single foods.
+    var parts: [TBLogPart]? = nil
 
     var mealOrDefault: TBMeal { meal ?? .snack }
 
