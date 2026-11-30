@@ -6,18 +6,50 @@ private func tbParseNumber(_ s: String) -> Double? {
     Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
 }
 
+// MARK: - Shared bits
+
+/// Pill buttons in the NOOP style: the accent fill for the main action, a raised surface otherwise.
+struct TBPillButtonStyle: ButtonStyle {
+    var prominent = false
+    var compact = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: compact ? 13 : 15, weight: .semibold))
+            .foregroundStyle(prominent ? Color.tbOnGold : Color.tbText)
+            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.vertical, compact ? 7 : 11)
+            .background(Capsule().fill(prominent ? Color.tbGold : Color.tbCardAlt))
+            .overlay(Capsule().strokeBorder(prominent ? Color.clear : Color.tbStroke, lineWidth: 0.5))
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .contentShape(Capsule())
+    }
+}
+
+/// A small spaced-caps label, e.g. "UP NEXT".
+func tbCaps(_ text: String, _ color: Color = .tbMuted) -> some View {
+    Text(text.uppercased())
+        .font(.system(size: 10.5, weight: .semibold))
+        .tracking(0.8)
+        .foregroundColor(color)
+}
+
 /// Shared day switcher: ‹ Today · Sat 29 Nov ›
 struct TBDayNav: View {
     @Binding var day: Date
 
     var body: some View {
         HStack {
-            Button { shift(-1) } label: { Image(systemName: "chevron.left") }.buttonStyle(.bordered)
+            Button { shift(-1) } label: { Image(systemName: "chevron.left") }
+                .buttonStyle(TBPillButtonStyle(compact: true))
             Spacer()
             Text(title).font(.headline)
             Spacer()
-            Button { shift(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(.bordered)
+            Button { shift(1) } label: { Image(systemName: "chevron.right") }
+                .buttonStyle(TBPillButtonStyle(compact: true))
                 .disabled(Calendar.current.isDateInToday(day))
+                .opacity(Calendar.current.isDateInToday(day) ? 0.4 : 1)
         }
     }
 
@@ -36,83 +68,127 @@ struct TBDayNav: View {
 
 // MARK: - Gym home
 
-/// The day's workout: plan shortcut, each exercise with what's been logged, and ways to add more.
+/// A set being added (`index` nil) or edited.
+struct TBSetEdit: Identifiable {
+    let name: String
+    let index: Int?
+    var id: String { "\(name)#\(index ?? -1)" }
+}
+
+/// The day's workout. The exercise you're on is shown big; the rest are one line each, ticked when done.
+/// Logging a set starts the rest timer, and once an exercise's planned sets are done the next one comes up.
 struct TBGymView: View {
     @Environment(TBGymStore.self) private var gym
     @State private var day = Date()
+    /// The exercise brought up by hand; nil = the first one still to do.
+    @State private var focus: String?
+    /// Exercises moved on from with Next (or done before coming back to the day).
+    @State private var finished: Set<String> = []
     @State private var sheet: Sheet?
+    @State private var setEdit: TBSetEdit?
+    @State private var cardioEdit: TBSetEdit?
+    @State private var progressFor: String?
+    @State private var confirmFinish = false
+    @State private var savingPlan = false
+    @State private var planName = ""
+    /// Bumped after each logged set, for the haptic.
+    @State private var logged = 0
 
     enum Sheet: String, Identifiable {
         case addExercise, plans, importData
         var id: String { rawValue }
     }
 
+    private var dayKey: String { TBGymStore.key(day) }
+    private var isToday: Bool { Calendar.current.isDateInToday(day) }
     private var logs: [TBExerciseLog] { gym.workout(day) }
 
     var body: some View {
+        let current = self.current
         List {
-            Section { TBDayNav(day: $day) }
-                .listRowBackground(Color.tbCard)
+            VStack(spacing: 4) {
+                TBDayNav(day: $day)
+                Text(summary).font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+            }
+            .tbGymRow()
 
-            if let plan = gym.activePlan, !plan.days.isEmpty {
-                Section {
-                    let next = plan.days[gym.nextPlanDay]
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Next: \(next.name)").font(.headline)
-                        Text(next.items.map(\.name).joined(separator: " · ")).font(.caption).foregroundColor(.tbMuted)
+            if logs.isEmpty {
+                Group {
+                    if isToday { planCard } else {
+                        Text("Nothing logged on this day.").font(.subheadline).foregroundColor(.tbMuted)
+                            .frame(maxWidth: .infinity).padding(.vertical, 20)
                     }
-                    Button {
-                        gym.startPlanDay(gym.nextPlanDay, on: day)
-                    } label: {
-                        Label("Start \(next.name)", systemImage: "play.fill").foregroundColor(.tbGold)
-                    }
-                    Menu("Do another day instead") {
-                        ForEach(Array(plan.days.enumerated()), id: \.offset) { i, d in
-                            Button(d.name) { gym.startPlanDay(i, on: day) }
-                        }
-                    }
-                } header: { Text(plan.title) }
-                .listRowBackground(Color.tbCard)
+                }
+                .tbGymRow()
             }
 
-            Section {
-                if logs.isEmpty {
-                    Text("Nothing logged yet. Add an exercise or start a plan day.")
-                        .font(.subheadline).foregroundColor(.tbMuted)
+            ForEach(Array(logs.enumerated()), id: \.element.id) { i, l in
+                Group {
+                    if l.name == current?.name { focusCard(l, index: i) }
+                    else if isDone(l) { doneCard(l) }
+                    else { upcomingCard(l, index: i) }
                 }
-                ForEach(logs) { log in
-                    NavigationLink {
-                        TBExerciseLogView(name: log.name, day: day)
-                            .environment(gym)
-                    } label: {
-                        row(log)
-                    }
-                    .swipeActions { Button("Remove", role: .destructive) { gym.remove(log.name, on: day) } }
+                .tbGymRow()
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) {
+                        finished.remove(l.name)
+                        gym.remove(l.name, on: day)
+                    } label: { Label("Remove", systemImage: "trash") }
+                    Button { progressFor = l.name } label: { Label("Progress", systemImage: "chart.line.uptrend.xyaxis") }
+                        .tint(.tbGold)
                 }
-            } header: { Text("Workout") } footer: {
-                if !logs.isEmpty { Text(summary) }
             }
-            .listRowBackground(Color.tbCard)
+            .onMove { gym.move(from: $0, to: $1, on: day) }
 
-            Section {
-                Button { sheet = .addExercise } label: {
-                    Label("Add exercise", systemImage: "plus.circle.fill").font(.headline).foregroundColor(.tbGold)
+            if !logs.isEmpty && current == nil { allDoneCard.tbGymRow() }
+
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Button { sheet = .addExercise } label: {
+                        Label("Add exercise", systemImage: "plus").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(TBPillButtonStyle(prominent: true))
+                    Button { sheet = .plans } label: { Label("Plans", systemImage: "list.bullet.clipboard") }
+                        .buttonStyle(TBPillButtonStyle())
+                    Button { TBRestTimer.start(after: "started by you") } label: { Image(systemName: "timer") }
+                        .buttonStyle(TBPillButtonStyle())
+                        .accessibilityLabel("Start rest timer")
                 }
-                Button { sheet = .plans } label: { Label("Workout plans", systemImage: "list.bullet.clipboard") }
-                NavigationLink {
-                    TBGymHistoryView().environment(gym)
-                } label: { Label("History & progress", systemImage: "chart.line.uptrend.xyaxis") }
+                if !logs.isEmpty {
+                    HStack {
+                        Spacer()
+                        Button {
+                            planName = defaultPlanName
+                            savingPlan = true
+                        } label: { Label("Save as plan", systemImage: "square.and.arrow.down") }
+                            .buttonStyle(TBPillButtonStyle(compact: true))
+                    }
+                }
             }
-            .listRowBackground(Color.tbCard)
+            .tbGymRow()
         }
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Color.tbBg)
+        .safeAreaInset(edge: .bottom) {
+            TBGymSessionBar { confirmFinish = true }
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: logged)
         .navigationTitle("Gym")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { progressFor = current?.name ?? logs.first?.name ?? gym.trainedExercises.first ?? "" } label: {
+                    Image(systemName: "chart.line.uptrend.xyaxis")
+                }
+                .accessibilityLabel("Progress")
+                NavigationLink { TBGymHistoryView().environment(gym) } label: { Image(systemName: "list.bullet") }
+                    .accessibilityLabel("History")
                 Button { sheet = .importData } label: { Image(systemName: "square.and.arrow.down") }
                     .accessibilityLabel("Import from Android Toolbox")
             }
+        }
+        .navigationDestination(item: $progressFor) { name in
+            TBGymProgressView(initial: name).environment(gym)
         }
         .sheet(item: $sheet) { s in
             switch s {
@@ -121,256 +197,813 @@ struct TBGymView: View {
             case .importData: TBImportView()
             }
         }
+        .sheet(item: $setEdit) { e in setSheet(e) }
+        .sheet(item: $cardioEdit) { e in cardioSheet(e) }
+        .alert("Finish workout", isPresented: $confirmFinish) {
+            Button("Finish workout") {
+                TBSessionTimer.finish(TBGymStore.key(Date()))
+                TBRestTimer.stop()
+            }
+            Button("Keep going", role: .cancel) {}
+        } message: {
+            Text(finishMessage)
+        }
+        .alert("Save as plan", isPresented: $savingPlan) {
+            TextField("Plan name", text: $planName)
+            Button("Save") { savePlan() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saves today's exercises and set counts as a plan you can start again.")
+        }
+        .onAppear(perform: loadDay)
+        .onChange(of: dayKey) { _, _ in loadDay() }
     }
 
-    private var summary: String {
-        let sets = logs.reduce(0) { $0 + $1.sets.count }
-        let volume = logs.reduce(0.0) { $0 + $1.sets.reduce(0) { $0 + $1.weight * Double($1.reps) } }
-        let minutes = logs.reduce(0.0) { $0 + $1.cardio.reduce(0) { $0 + $1.minutes } }
-        var parts: [String] = []
-        if sets > 0 { parts.append("\(sets) sets · \(tbFmt0(volume)) kg volume") }
-        if minutes > 0 { parts.append("\(TBGymStore.minutesText(minutes)) cardio") }
-        return parts.joined(separator: " · ")
+    // MARK: State
+
+    /// Coming back to a day: everything before the last exercise with something logged counts as done.
+    private func loadDay() {
+        focus = nil
+        let l = logs
+        let lastLogged = l.lastIndex(where: \.hasData) ?? 0
+        finished = Set(l.prefix(lastLogged).filter(\.hasData).map(\.name))
     }
 
-    private func row(_ log: TBExerciseLog) -> some View {
-        let def = gym.exercise(log.name)
-        let detail: String
-        if def.isCardio {
-            detail = log.cardio.isEmpty ? "nothing logged" : log.cardio.map(TBGymStore.boutText).joined(separator: "; ")
+    /// Whether `l` has reached its planned sets (weights) or minutes (cardio, or any entry without a plan).
+    private func reachedTarget(_ l: TBExerciseLog) -> Bool {
+        if !l.cardio.isEmpty { return l.target.map { l.cardio.reduce(0) { $0 + $1.minutes } >= Double($0) } ?? true }
+        return l.target.map { l.sets.count >= $0 } ?? false
+    }
+
+    private func isDone(_ l: TBExerciseLog) -> Bool { finished.contains(l.name) || reachedTarget(l) }
+
+    /// The exercise brought up, else the first one still to do; nil once everything's done.
+    private var current: TBExerciseLog? {
+        logs.first { $0.name == focus } ?? logs.first { !isDone($0) }
+    }
+
+    /// The next exercise still to do after `l` (or before it, if those are left).
+    private func nextAfter(_ l: TBExerciseLog) -> TBExerciseLog? {
+        let all = logs
+        guard let i = all.firstIndex(where: { $0.name == l.name }) else { return nil }
+        return (Array(all[(i + 1)...]) + Array(all[..<i])).first { $0.name != l.name && !isDone($0) }
+    }
+
+    /// Done with `l`: tick it off and bring up the next one.
+    private func moveOn(_ l: TBExerciseLog) {
+        finished.insert(l.name)
+        focus = nextAfter(l)?.name
+    }
+
+    /// After logging on `l`: it stays up until its planned sets are done, then the next comes up.
+    /// `before` = it had already reached them.
+    private func afterLog(_ l: TBExerciseLog, before: Bool) {
+        if isToday { TBSessionTimer.touch(dayKey) }
+        logged += 1
+        if !before && reachedTarget(l) {
+            finished.insert(l.name)
+            focus = nextAfter(l)?.name
         } else {
-            detail = TBGymStore.setsText(log.sets)
-        }
-        let done = def.isCardio ? Int(log.cardio.reduce(0) { $0 + $1.minutes }) : log.sets.count
-        return HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(log.name).font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText)
-                Text(detail).font(.caption).foregroundColor(.tbMuted).lineLimit(2)
-            }
-            Spacer()
-            if let target = log.target {
-                Text(def.isCardio ? "\(done)/\(target) min" : "\(done)/\(target)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundColor(done >= target ? .tbProteinC : .tbMuted)
-            }
-        }
-    }
-}
-
-// MARK: - One exercise
-
-/// Log sets (or cardio bouts) for one exercise on one day, with the progression suggestion and history.
-struct TBExerciseLogView: View {
-    let name: String
-    let day: Date
-    @Environment(TBGymStore.self) private var gym
-
-    @State private var weight = ""
-    @State private var reps = ""
-    @State private var minutes = ""
-    @State private var fields: [TBCardioField: String] = [:]
-    @State private var restEnds: Date?
-    @State private var restSeconds = 90
-
-    private var def: TBExerciseDef { gym.exercise(name) }
-    private var log: TBExerciseLog { gym.workout(day).first { $0.name == name } ?? TBExerciseLog(name: name) }
-    private var last: TBSession? { gym.lastSession(name, before: day) }
-
-    var body: some View {
-        List {
-            if def.isCardio { cardioSections } else { weightSections }
-        }
-        .scrollContentBackground(.hidden)
-        .background(Color.tbBg)
-        .navigationTitle(name)
-        .onAppear(perform: prefill)
-    }
-
-    // ── Weights ──
-
-    @ViewBuilder private var weightSections: some View {
-        Section {
-            Text(TBGymStore.suggestion(def, last: last)).font(.subheadline)
-            if let last {
-                Text("Last time (\(last.date)): \(TBGymStore.setsText(last.sets))").font(.caption).foregroundColor(.tbMuted)
-            }
-            Text("Rep range \(log.repLow ?? def.repLow)–\(log.repHigh ?? def.repHigh) · add \(tbNum(def.increment)) kg when you hit the top on every set")
-                .font(.caption).foregroundColor(.tbMuted)
-        } header: { Text("Aim") }
-        .listRowBackground(Color.tbCard)
-
-        Section {
-            ForEach(Array(log.sets.enumerated()), id: \.offset) { i, s in
-                HStack {
-                    Text("Set \(i + 1)").foregroundColor(.tbMuted)
-                    Spacer()
-                    Text("\(TBGymStore.kg(s.weight)) × \(s.reps)").monospacedDigit()
-                }
-                .swipeActions { Button("Delete", role: .destructive) { deleteSet(i) } }
-            }
-            HStack(spacing: 10) {
-                TextField("kg", text: $weight).keyboardType(.decimalPad).multilineTextAlignment(.center)
-                    .frame(maxWidth: 80).textFieldStyle(.roundedBorder)
-                Text("×").foregroundColor(.tbMuted)
-                Button { bumpReps(-1) } label: { Image(systemName: "minus") }.buttonStyle(.bordered)
-                TextField("reps", text: $reps).keyboardType(.numberPad).multilineTextAlignment(.center)
-                    .frame(maxWidth: 56).textFieldStyle(.roundedBorder)
-                Button { bumpReps(1) } label: { Image(systemName: "plus") }.buttonStyle(.bordered)
-            }
-            Button { addSet() } label: {
-                Label("Add set", systemImage: "plus.circle.fill").font(.headline).foregroundColor(.tbGold)
-            }
-            .disabled(tbParseNumber(weight) == nil || Int(reps) == nil)
-        } header: {
-            Text(log.target.map { "Sets · target \($0)" } ?? "Sets")
-        }
-        .listRowBackground(Color.tbCard)
-
-        restTimerSection
-
-        let history = gym.history(name)
-        if history.count >= 2 {
-            Section {
-                Chart(history, id: \.date) { s in
-                    LineMark(x: .value("Date", TBGymStore.dayFormat.date(from: s.date) ?? Date()),
-                             y: .value("e1RM", s.bestE1rm))
-                        .foregroundStyle(Color.tbGold)
-                    PointMark(x: .value("Date", TBGymStore.dayFormat.date(from: s.date) ?? Date()),
-                              y: .value("e1RM", s.bestE1rm))
-                        .foregroundStyle(Color.tbGold)
-                }
-                .frame(height: 160)
-            } header: { Text("Estimated 1-rep max") }
-            .listRowBackground(Color.tbCard)
-        }
-
-        if !history.isEmpty {
-            Section {
-                ForEach(history.reversed(), id: \.date) { s in
-                    HStack {
-                        Text(s.date).font(.caption.monospacedDigit()).foregroundColor(.tbMuted)
-                        Spacer()
-                        Text(TBGymStore.setsText(s.sets)).font(.caption)
-                    }
-                }
-            } header: { Text("History") }
-            .listRowBackground(Color.tbCard)
+            focus = l.name
         }
     }
 
-    // ── Cardio ──
+    private func entry(_ name: String) -> TBExerciseLog { logs.first { $0.name == name } ?? TBExerciseLog(name: name) }
 
-    @ViewBuilder private var cardioSections: some View {
-        Section {
-            ForEach(Array(log.cardio.enumerated()), id: \.element.id) { i, b in
-                Text(TBGymStore.boutText(b)).font(.subheadline)
-                    .swipeActions { Button("Delete", role: .destructive) { deleteBout(i) } }
-            }
-            HStack {
-                Text("Minutes")
-                Spacer()
-                TextField("0", text: $minutes).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-            }
-            ForEach(def.cardio ?? []) { f in
-                HStack {
-                    Text(f.title)
-                    Spacer()
-                    TextField("—", text: Binding(get: { fields[f] ?? "" }, set: { fields[f] = $0 }))
-                        .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-                    Text(f.unit).foregroundColor(.tbMuted).frame(width: 40, alignment: .leading)
-                }
-            }
-            Button { addBout() } label: {
-                Label("Add", systemImage: "plus.circle.fill").font(.headline).foregroundColor(.tbGold)
-            }
-            .disabled((tbParseNumber(minutes) ?? 0) <= 0)
-        } header: {
-            Text(log.target.map { "Today · target \($0) min" } ?? "Today")
-        }
-        .listRowBackground(Color.tbCard)
-
-        let history = gym.cardioHistory(name)
-        if !history.isEmpty {
-            Section {
-                ForEach(Array(history.reversed().enumerated()), id: \.offset) { _, entry in
-                    HStack(alignment: .top) {
-                        Text(entry.0).font(.caption.monospacedDigit()).foregroundColor(.tbMuted)
-                        Spacer()
-                        Text(entry.1.map(TBGymStore.boutText).joined(separator: "\n")).font(.caption).multilineTextAlignment(.trailing)
-                    }
-                }
-            } header: { Text("History") }
-            .listRowBackground(Color.tbCard)
-        }
-    }
-
-    // ── Rest timer ──
-
-    private var restTimerSection: some View {
-        Section {
-            if let restEnds {
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    let left = max(0, Int(restEnds.timeIntervalSince(ctx.date).rounded(.up)))
-                    HStack {
-                        Text(left > 0 ? "Rest \(left / 60):\(String(format: "%02d", left % 60))" : "Rest done, next set!")
-                            .font(.system(size: 22, weight: .bold).monospacedDigit())
-                            .foregroundColor(left > 0 ? .tbText : .tbProteinC)
-                        Spacer()
-                        Button("Stop") { self.restEnds = nil }.buttonStyle(.bordered)
-                    }
-                }
-            } else {
-                Stepper("Rest \(restSeconds) s after each set", value: $restSeconds, in: 30...300, step: 15)
-            }
-        } header: { Text("Rest timer") }
-        .listRowBackground(Color.tbCard)
-    }
-
-    // ── Actions ──
-
-    private func prefill() {
-        if def.isCardio { return }
-        if let lastSet = log.sets.last {
-            weight = tbNum(lastSet.weight); reps = String(lastSet.reps)
-        } else if let next = TBGymStore.nextSet(def, last: last) {
-            weight = tbNum(next.weight); reps = String(next.reps)
-        } else {
-            reps = String(def.repLow)
-        }
-    }
-
-    private func bumpReps(_ d: Int) { reps = String(max(0, (Int(reps) ?? 0) + d)) }
-
-    private func addSet() {
-        guard let w = tbParseNumber(weight), let r = Int(reps), r > 0 else { return }
-        var l = log
-        l.sets.append(TBGymSet(weight: w, reps: r))
+    private func addSet(_ set: TBGymSet, to name: String) {
+        var l = entry(name)
+        let before = reachedTarget(l)
+        l.sets.append(set)
         gym.update(l, on: day)
-        restEnds = Date().addingTimeInterval(TimeInterval(restSeconds))
+        if isToday { TBRestTimer.start(after: "\(name) · set \(l.sets.count)") }
+        afterLog(l, before: before)
     }
 
-    private func deleteSet(_ i: Int) {
-        var l = log
+    // MARK: Cards
+
+    private func focusCard(_ l: TBExerciseLog, index i: Int) -> some View {
+        let def = gym.exercise(l.name)
+        return VStack(alignment: .leading, spacing: 0) {
+            tbCaps("Exercise \(i + 1) of \(logs.count) · \(def.muscle)", .tbGold)
+            Text(l.name).font(.system(size: 22, weight: .bold)).foregroundColor(.tbText).padding(.top, 3)
+            if def.isCardio { cardioBody(l, def) } else { weightBody(l, def) }
+            focusFooter(l)
+        }
+        .padding(16)
+        .background(NoopPanelSurface(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.tbGold.opacity(0.75), lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func weightBody(_ l: TBExerciseLog, _ def: TBExerciseDef) -> some View {
+        let last = gym.lastSession(l.name, before: day)
+        let best = gym.previousBest(l.name, before: day)
+        let low = l.repLow ?? def.repLow, high = l.repHigh ?? def.repHigh
+        let allDone = l.target.map { l.sets.count >= $0 } ?? false
+        HStack(spacing: 10) {
+            Text(l.target.map { allDone ? "All \($0) sets done" : "Set \(l.sets.count + 1) of \($0)" } ?? "Set \(l.sets.count + 1)")
+                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                .foregroundColor(allDone ? .tbProteinC : .tbText)
+            if let t = l.target, max(t, l.sets.count) <= 10 { setDots(done: l.sets.count, planned: t) }
+        }
+        .padding(.top, 10)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            tbCaps("Aim")
+            Text((TBGymStore.nextSet(def, last: last).map { "\(TBGymStore.kg($0.weight)) × " } ?? "") + "\(low)–\(high)")
+                .font(.system(size: 16, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
+        }
+        .padding(.top, 8)
+        Text(last.map { "Last time (\(shortDate($0.date))): \(TBGymStore.setsText($0.sets))" } ?? TBGymStore.suggestion(def, last: nil))
+            .font(.caption).monospacedDigit().foregroundColor(.tbMuted).padding(.top, 3)
+        if let note = l.note { Text(note).font(.caption).foregroundColor(.tbMuted).padding(.top, 3) }
+
+        if !l.sets.isEmpty {
+            Divider().overlay(Color.tbStroke).padding(.top, 10)
+            let top = l.sets.map(\.e1rm).max() ?? 0
+            ForEach(Array(l.sets.enumerated()), id: \.offset) { j, s in
+                Button { setEdit = TBSetEdit(name: l.name, index: j) } label: {
+                    HStack(spacing: 10) {
+                        Text("\(j + 1)").font(.footnote).monospacedDigit().foregroundColor(.tbMuted).frame(width: 16, alignment: .leading)
+                        Text("\(TBGymStore.kg(s.weight)) × \(s.reps)").font(.system(size: 16, weight: .semibold)).monospacedDigit()
+                            .foregroundColor(.tbText)
+                        if best > 0 && s.e1rm > best && s.e1rm == top { prBadge }
+                        Spacer()
+                        Text("1RM \(Int(s.e1rm.rounded()))").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                    }
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button { setEdit = TBSetEdit(name: l.name, index: j) } label: { Label("Edit", systemImage: "pencil") }
+                    Button(role: .destructive) { deleteSet(l.name, j) } label: { Label("Delete", systemImage: "trash") }
+                }
+            }
+        }
+
+        HStack(spacing: 8) {
+            Button { setEdit = TBSetEdit(name: l.name, index: nil) } label: {
+                Text("+ Log set \(l.sets.count + 1)").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(TBPillButtonStyle(prominent: true))
+            if let lastSet = l.sets.last {
+                Button("Same again") { addSet(lastSet, to: l.name) }
+                    .buttonStyle(TBPillButtonStyle())
+            }
+        }
+        .padding(.top, 12)
+    }
+
+    @ViewBuilder
+    private func cardioBody(_ l: TBExerciseLog, _ def: TBExerciseDef) -> some View {
+        let done = l.cardio.reduce(0) { $0 + $1.minutes }
+        let last = gym.cardioHistory(l.name).last(where: { $0.0 < dayKey })
+        if let t = l.target {
+            Text(done >= Double(t) ? "All \(t) min done" : "\(TBGymStore.minutesText(done)) of \(t) min")
+                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                .foregroundColor(done >= Double(t) ? .tbProteinC : .tbText)
+                .padding(.top, 10)
+            ProgressView(value: min(done / Double(t), 1)).tint(.tbGold).padding(.top, 6)
+        }
+        Text(last.map { "Last time (\(shortDate($0.0))): \(TBGymStore.cardioText($0.1))" } ?? "No previous sessions")
+            .font(.caption).monospacedDigit().foregroundColor(.tbMuted).padding(.top, 8)
+        if let note = l.note { Text(note).font(.caption).foregroundColor(.tbMuted).padding(.top, 3) }
+        if !l.cardio.isEmpty {
+            Divider().overlay(Color.tbStroke).padding(.top, 10)
+            ForEach(Array(l.cardio.enumerated()), id: \.element.id) { j, b in
+                Button { cardioEdit = TBSetEdit(name: l.name, index: j) } label: {
+                    HStack {
+                        Text(TBGymStore.boutText(b)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                            .foregroundColor(.tbText)
+                        Spacer()
+                        let extras = [b.hr.map { "♥ \($0)" }, b.kcal.map { "\(Int($0.rounded())) kcal" }].compactMap { $0 }
+                        if !extras.isEmpty { Text(extras.joined(separator: " · ")).font(.caption).foregroundColor(.tbMuted) }
+                    }
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        Button { cardioEdit = TBSetEdit(name: l.name, index: nil) } label: {
+            Text(l.cardio.isEmpty ? "+ Log \(l.name.lowercased())" : "+ Add another").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(TBPillButtonStyle(prominent: true))
+        .padding(.top, 12)
+    }
+
+    private func focusFooter(_ l: TBExerciseLog) -> some View {
+        let next = nextAfter(l)
+        return VStack(spacing: 0) {
+            Divider().overlay(Color.tbStroke).padding(.top, 14)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    tbCaps(next != nil ? "Up next" : "Last exercise")
+                    Text(next?.name ?? "Then you're done")
+                        .font(.system(size: 14, weight: next != nil ? .semibold : .regular))
+                        .foregroundColor(next != nil ? .tbText : .tbMuted).lineLimit(1)
+                }
+                Spacer()
+                Button(next != nil ? "Next →" : "Done ✓") { moveOn(l) }
+                    .buttonStyle(TBPillButtonStyle(compact: true))
+            }
+            .padding(.top, 10)
+        }
+    }
+
+    private func upcomingCard(_ l: TBExerciseLog, index i: Int) -> some View {
+        let def = gym.exercise(l.name)
+        let plan = l.target.map { t in def.isCardio ? "\(t) min" : "\(t) × \(l.repLow ?? def.repLow)–\(l.repHigh ?? def.repHigh)" }
+        let last: String?
+        if def.isCardio {
+            last = gym.cardioHistory(l.name).last(where: { $0.0 < dayKey }).map { "last \(TBGymStore.cardioText($0.1))" }
+        } else {
+            last = gym.lastSession(l.name, before: day)?.topSet.map { "last \(TBGymStore.kg($0.weight)) × \($0.reps)" }
+        }
+        let detail = [plan, last].compactMap { $0 }.joined(separator: " · ")
+        return Button { focus = l.name } label: {
+            HStack(spacing: 10) {
+                Text("\(i + 1)").font(.caption.weight(.semibold)).monospacedDigit().foregroundColor(.tbMuted)
+                    .frame(width: 24, height: 24)
+                    .overlay(Circle().strokeBorder(Color.tbStroke, lineWidth: 1))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l.name).font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText).lineLimit(1)
+                    if !detail.isEmpty { Text(detail).font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(1) }
+                }
+                Spacer(minLength: 6)
+                tbCaps(def.muscle)
+            }
+            .padding(12)
+            .background(NoopPanelSurface(cornerRadius: 16))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Do it now")
+    }
+
+    private func doneCard(_ l: TBExerciseLog) -> some View {
+        let def = gym.exercise(l.name)
+        let best = gym.previousBest(l.name, before: day)
+        let pr = best > 0 && (l.sets.map(\.e1rm).max() ?? 0) > best
+        let what: String
+        if !l.hasData { what = "Skipped" }
+        else if def.isCardio { what = TBGymStore.cardioText(l.cardio) }
+        else {
+            let n = l.sets.count
+            what = (l.target.map { "\(n) of \($0) sets" } ?? "\(n) set\(n == 1 ? "" : "s")") + " · \(TBGymStore.setsText(l.sets))"
+        }
+        return Button { focus = l.name } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: l.hasData ? "checkmark" : "minus")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(l.hasData ? .tbProteinC : .tbMuted)
+                    .frame(width: 24, height: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(l.name).font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText).lineLimit(1)
+                        if pr { prBadge }
+                        Spacer(minLength: 6)
+                        tbCaps(def.muscle)
+                    }
+                    Text(what).font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(2)
+                }
+            }
+            .padding(12)
+            .background(NoopPanelSurface(cornerRadius: 16))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Open it again")
+    }
+
+    private var allDoneCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundColor(.tbProteinC)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("All exercises done").font(.system(size: 16, weight: .semibold)).foregroundColor(.tbProteinC)
+                Text(summary).font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+            }
+            Spacer(minLength: 6)
+            if isToday && TBSessionTimer.running(dayKey) {
+                Button("Finish") { confirmFinish = true }.buttonStyle(TBPillButtonStyle(prominent: true, compact: true))
+            }
+        }
+        .padding(14)
+        .background(NoopPanelSurface(tint: .tbProteinC, cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.tbProteinC.opacity(0.5), lineWidth: 1))
+    }
+
+    /// On an empty day: the next day of your plan, ready to start, or a way to pick one.
+    @ViewBuilder
+    private var planCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let plan = gym.activePlan, !plan.days.isEmpty {
+                let i = gym.nextPlanDay
+                let d = plan.days[i]
+                tbCaps("Next in \(plan.title)")
+                Text(d.name).font(.system(size: 20, weight: .bold)).foregroundColor(.tbGold).padding(.top, 3)
+                Text(d.items.map { "\($0.name) " + (gym.exercise($0.name).isCardio ? "\($0.target) min" : "\($0.target)×") }
+                        .joined(separator: " · "))
+                    .font(.caption).foregroundColor(.tbMuted).lineSpacing(2).padding(.top, 4)
+                HStack(spacing: 8) {
+                    Button { startDay(i) } label: { Text("Start \(d.name)").lineLimit(1).frame(maxWidth: .infinity) }
+                        .buttonStyle(TBPillButtonStyle(prominent: true))
+                    if plan.days.count > 1 {
+                        Menu {
+                            ForEach(Array(plan.days.enumerated()), id: \.offset) { j, day in
+                                Button(day.name) { startDay(j) }
+                            }
+                        } label: {
+                            Text("Other day").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.tbText)
+                                .padding(.horizontal, 16).padding(.vertical, 11)
+                                .background(Capsule().fill(Color.tbCardAlt))
+                                .overlay(Capsule().strokeBorder(Color.tbStroke, lineWidth: 0.5))
+                        }
+                    }
+                }
+                .padding(.top, 12)
+                HStack {
+                    Button("Change plan") { sheet = .plans }
+                    Spacer()
+                    Button { sheet = .addExercise } label: { Label("Add exercise", systemImage: "plus") }
+                }
+                .font(.footnote).foregroundColor(.tbMuted).buttonStyle(.plain)
+                .padding(.top, 12)
+            } else {
+                Text("Start from a plan").font(.system(size: 17, weight: .semibold)).foregroundColor(.tbText)
+                Text("Pick a plan and each day's exercises and sets are set up for you.")
+                    .font(.caption).foregroundColor(.tbMuted).padding(.top, 3)
+                HStack(spacing: 8) {
+                    Button { sheet = .plans } label: { Text("Choose a plan").frame(maxWidth: .infinity) }
+                        .buttonStyle(TBPillButtonStyle(prominent: true))
+                    Button { sheet = .addExercise } label: { Label("Exercise", systemImage: "plus") }
+                        .buttonStyle(TBPillButtonStyle())
+                }
+                .padding(.top, 12)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NoopPanelSurface(cornerRadius: 22))
+    }
+
+    private func setDots(done: Int, planned: Int) -> some View {
+        HStack(spacing: 5) {
+            ForEach(0..<max(done, planned), id: \.self) { k in
+                Circle()
+                    .fill(k < done ? Color.tbGold : Color.clear)
+                    .overlay(Circle().strokeBorder(k < done ? Color.clear : Color.tbMuted, lineWidth: 1))
+                    .frame(width: 10, height: 10)
+            }
+        }
+    }
+
+    private var prBadge: some View {
+        Text("PR").font(.system(size: 10, weight: .bold)).foregroundColor(.tbProteinC)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.tbProteinC.opacity(0.18)))
+    }
+
+    // MARK: Sheets
+
+    private func setSheet(_ e: TBSetEdit) -> some View {
+        let l = entry(e.name)
+        let def = gym.exercise(e.name)
+        let existing = e.index.flatMap { l.sets.indices.contains($0) ? l.sets[$0] : nil }
+        let start = existing ?? l.sets.last ?? TBGymStore.nextSet(def, last: gym.lastSession(e.name, before: day))
+        return TBSetSheet(
+            title: e.index.map { "Edit set \($0 + 1)" } ?? "\(e.name) · set \(l.sets.count + 1)",
+            weight: start?.weight ?? 20, reps: start?.reps ?? def.repLow,
+            repRange: "\(l.repLow ?? def.repLow)–\(l.repHigh ?? def.repHigh)",
+            onSave: { s in
+                if let i = e.index {
+                    var cur = entry(e.name)
+                    guard cur.sets.indices.contains(i) else { return }
+                    cur.sets[i] = s
+                    gym.update(cur, on: day)
+                } else {
+                    addSet(s, to: e.name)
+                }
+            },
+            onDelete: e.index.map { i -> () -> Void in { deleteSet(e.name, i) } })
+    }
+
+    private func cardioSheet(_ e: TBSetEdit) -> some View {
+        let l = entry(e.name)
+        let def = gym.exercise(e.name)
+        let existing = e.index.flatMap { l.cardio.indices.contains($0) ? l.cardio[$0] : nil }
+        let previous = l.cardio.last ?? gym.cardioHistory(e.name).last(where: { $0.0 < dayKey })?.1.last
+        let startMinutes = existing?.minutes ?? (l.cardio.isEmpty ? l.target.map { Double($0) } : nil) ?? previous?.minutes ?? 30
+        return TBCardioSheet(
+            title: e.index == nil ? e.name : "Edit \(e.name.lowercased())",
+            fields: def.cardio ?? [], start: existing ?? previous, minutes: startMinutes,
+            onSave: { b in
+                var cur = entry(e.name)
+                if let i = e.index {
+                    guard cur.cardio.indices.contains(i) else { return }
+                    var updated = b
+                    updated.id = cur.cardio[i].id
+                    cur.cardio[i] = updated
+                    gym.update(cur, on: day)
+                } else {
+                    let before = reachedTarget(cur)
+                    cur.cardio.append(b)
+                    gym.update(cur, on: day)
+                    afterLog(cur, before: before)
+                }
+            },
+            onDelete: e.index.map { i -> () -> Void in {
+                var cur = entry(e.name)
+                guard cur.cardio.indices.contains(i) else { return }
+                cur.cardio.remove(at: i)
+                gym.update(cur, on: day)
+            } })
+    }
+
+    // MARK: Actions
+
+    private func deleteSet(_ name: String, _ i: Int) {
+        var l = entry(name)
         guard l.sets.indices.contains(i) else { return }
         l.sets.remove(at: i)
         gym.update(l, on: day)
     }
 
-    private func addBout() {
-        guard let m = tbParseNumber(minutes), m > 0 else { return }
-        var values: [TBCardioField: Double] = [:]
-        for (f, s) in fields { if let v = tbParseNumber(s) { values[f] = v } }
-        var l = log
-        l.cardio.append(TBCardioBout(minutes: m, values: values))
-        gym.update(l, on: day)
-        minutes = ""; fields = [:]
+    private func startDay(_ i: Int) {
+        gym.startPlanDay(i, on: day)
+        if isToday { TBSessionTimer.touch(dayKey) }
+        loadDay()
     }
 
-    private func deleteBout(_ i: Int) {
-        var l = log
-        guard l.cardio.indices.contains(i) else { return }
-        l.cardio.remove(at: i)
-        gym.update(l, on: day)
+    private var defaultPlanName: String {
+        if let plan = gym.activePlan, gym.planLastDay >= 0, plan.days.indices.contains(gym.planLastDay) {
+            return plan.days[gym.planLastDay].name
+        }
+        return "\(day.formatted(.dateTime.weekday(.wide))) workout"
+    }
+
+    private func savePlan() {
+        let name = planName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        let items = logs.map { l -> TBPlanItem in
+            if gym.exercise(l.name).isCardio {
+                return TBPlanItem(name: l.name, target: l.target ?? max(1, Int(l.cardio.reduce(0) { $0 + $1.minutes }.rounded())))
+            }
+            return TBPlanItem(name: l.name, target: l.target ?? max(1, l.sets.count))
+        }
+        gym.savePlan(name: name, items: items)
+    }
+
+    // MARK: Text
+
+    private var summary: String {
+        let l = logs
+        let done = l.filter(\.hasData).count
+        guard done > 0 else { return "Nothing logged yet" }
+        let sets = l.reduce(0) { $0 + $1.sets.count }
+        let volume = l.reduce(0.0) { $0 + $1.sets.reduce(0) { $0 + $1.weight * Double($1.reps) } }
+        let cardio = l.reduce(0.0) { $0 + $1.cardio.reduce(0) { $0 + $1.minutes } }
+        var parts = ["\(done) exercise\(done == 1 ? "" : "s")"]
+        if sets > 0 { parts.append("\(sets) set\(sets == 1 ? "" : "s") · \(TBGymStore.volumeText(volume)) lifted") }
+        if cardio > 0 { parts.append("\(TBGymStore.minutesText(cardio)) cardio") }
+        if !TBSessionTimer.running(dayKey), let t = TBSessionTimer.elapsed(dayKey), t >= 60 {
+            parts.append(TBGymStore.minutesText(t / 60))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var finishMessage: String {
+        let today = TBGymStore.key(Date())
+        let l = gym.workouts[today] ?? []
+        let sets = l.reduce(0) { $0 + $1.sets.count }
+        let done = l.filter(\.hasData).count
+        return [TBSessionTimer.clock(TBSessionTimer.elapsed(today) ?? 0),
+                "\(done) exercise\(done == 1 ? "" : "s")",
+                sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func shortDate(_ key: String) -> String {
+        TBGymStore.dayFormat.date(from: key)?.formatted(.dateTime.day().month(.abbreviated)) ?? key
+    }
+}
+
+private extension View {
+    /// A workout row: no list chrome, NOOP page margins.
+    func tbGymRow() -> some View {
+        listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+    }
+}
+
+// MARK: - Session and rest bar
+
+/// Above the tab bar while a session or a rest is running: the session's time, the rest count-up with
+/// restart and stop, and Finish while not resting.
+struct TBGymSessionBar: View {
+    let onFinish: () -> Void
+    /// Bumped by the buttons so the bar redraws at once rather than on the next tick.
+    @State private var bump = 0
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let today = TBGymStore.key(ctx.date)
+            let rest = TBRestTimer.startedAt(now: ctx.date)
+            let session = TBSessionTimer.running(today, now: ctx.date)
+            if rest != nil || session {
+                HStack(spacing: 10) {
+                    if session {
+                        Button(action: onFinish) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                tbCaps("Session")
+                                Text(TBSessionTimer.clock(TBSessionTimer.elapsed(today, now: ctx.date) ?? 0))
+                                    .font(.system(size: 17, weight: .semibold)).monospacedDigit().foregroundColor(.tbText)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Finish the workout")
+                    }
+                    if let rest {
+                        if session { Rectangle().fill(Color.tbStroke).frame(width: 0.5, height: 30) }
+                        VStack(alignment: .leading, spacing: 1) {
+                            tbCaps("Rest")
+                            Text(TBRestTimer.after).font(.caption2).foregroundColor(.tbMuted).lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Text(TBSessionTimer.clock(ctx.date.timeIntervalSince(rest)))
+                            .font(.system(size: 26, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
+                        Button { TBRestTimer.start(after: TBRestTimer.after); bump += 1 } label: {
+                            Image(systemName: "arrow.counterclockwise").frame(width: 32, height: 36)
+                        }
+                        .accessibilityLabel("Restart rest timer")
+                        Button { TBRestTimer.stop(); bump += 1 } label: {
+                            Image(systemName: "xmark").frame(width: 32, height: 36)
+                        }
+                        .accessibilityLabel("Stop rest timer")
+                    } else {
+                        Spacer()
+                        Button("Finish", action: onFinish).buttonStyle(TBPillButtonStyle(prominent: true, compact: true))
+                    }
+                }
+                .foregroundColor(.tbMuted)
+                .padding(.leading, 18).padding(.trailing, 10).padding(.vertical, 9)
+                .background(Capsule().fill(Color.tbCardAlt))
+                .overlay(Capsule().strokeBorder(Color.tbStroke, lineWidth: 0.5))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+                .id(bump)
+            }
+        }
+    }
+}
+
+// MARK: - Log a set
+
+/// Add or edit a set: drag the ruler (0.5 kg a tick) or type the weight, and ± the reps.
+struct TBSetSheet: View {
+    let title: String
+    let repRange: String
+    let onSave: (TBGymSet) -> Void
+    let onDelete: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var weight: Double
+    @State private var reps: Int
+    @State private var weightText: String
+    @FocusState private var typing: Bool
+
+    init(title: String, weight: Double, reps: Int, repRange: String,
+         onSave: @escaping (TBGymSet) -> Void, onDelete: (() -> Void)?) {
+        self.title = title
+        self.repRange = repRange
+        self.onSave = onSave
+        self.onDelete = onDelete
+        _weight = State(initialValue: weight)
+        _reps = State(initialValue: max(1, reps))
+        _weightText = State(initialValue: tbNum(weight))
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 0) {
+                tbCaps("Weight")
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    TextField("0", text: $weightText)
+                        .keyboardType(.decimalPad)
+                        .focused($typing)
+                        .font(.system(size: 36, weight: .bold)).monospacedDigit()
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize()
+                    Text("kg").foregroundColor(.tbMuted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
+                TBWeightRuler(value: $weight)
+                    .frame(height: 56)
+                    .padding(.top, 6)
+
+                tbCaps("Reps").padding(.top, 18)
+                HStack(spacing: 10) {
+                    Button { reps = max(1, reps - 1) } label: { Image(systemName: "minus").frame(maxWidth: .infinity) }
+                        .buttonStyle(TBPillButtonStyle())
+                    Text("\(reps)").font(.system(size: 32, weight: .bold)).monospacedDigit().frame(maxWidth: .infinity)
+                    Button { reps += 1 } label: { Image(systemName: "plus").frame(maxWidth: .infinity) }
+                        .buttonStyle(TBPillButtonStyle())
+                }
+                .padding(.top, 6)
+                .sensoryFeedback(.selection, trigger: reps)
+
+                HStack {
+                    Text("Est. 1-rep max").foregroundColor(.tbMuted)
+                    Spacer()
+                    Text("\(Int(TBGymSet(weight: weight, reps: reps).e1rm.rounded())) kg")
+                        .font(.system(size: 15, weight: .semibold)).monospacedDigit().foregroundColor(.tbGold)
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 14).padding(.vertical, 11)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.tbTrack))
+                .padding(.top, 18)
+                Text("Target \(repRange) reps").font(.caption).foregroundColor(.tbMuted).padding(.top, 6).padding(.leading, 4)
+
+                Spacer(minLength: 16)
+                Button {
+                    onSave(TBGymSet(weight: weight, reps: reps))
+                    dismiss()
+                } label: { Text("Save set").frame(maxWidth: .infinity) }
+                    .buttonStyle(TBPillButtonStyle(prominent: true))
+                if let onDelete {
+                    Button(role: .destructive) { onDelete(); dismiss() } label: {
+                        Text("Delete set").frame(maxWidth: .infinity)
+                    }
+                    .foregroundColor(.tbLossRed)
+                    .padding(.top, 12)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
+            .background(Color.tbCard)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .keyboard) {
+                    HStack { Spacer(); Button("Done") { typing = false } }
+                }
+            }
+            .onChange(of: weightText) { _, t in
+                if typing, let v = tbParseNumber(t), v >= 0, v <= 500 { weight = v }
+            }
+            .onChange(of: weight) { _, w in
+                if !typing { weightText = tbNum(w) }
+            }
+            .onChange(of: typing) { _, now in
+                if !now { weightText = tbNum(weight) }
+            }
+        }
+        .presentationDetents([.height(onDelete == nil ? 520 : 560), .large])
+        .presentationBackground(Color.tbCard)
+    }
+}
+
+/// A horizontal weight ruler: drag it left or right, 0.5 kg per tick, labelled every 5 kg.
+struct TBWeightRuler: View {
+    @Binding var value: Double
+    var step = 0.5
+    var range: ClosedRange<Double> = 0...500
+    var spacing: CGFloat = 9
+    @State private var dragStart: Double?
+
+    var body: some View {
+        Canvas { ctx, size in
+            let mid = size.width / 2
+            let half = Int(mid / spacing) + 1
+            let center = (value / step).rounded()
+            for k in -half...half {
+                let v = (center + Double(k)) * step
+                guard range.contains(v) else { continue }
+                let x = mid + CGFloat((v - value) / step) * spacing
+                let major = abs(v.remainder(dividingBy: 5)) < 0.001
+                let whole = abs(v.remainder(dividingBy: 1)) < 0.001
+                let h: CGFloat = major ? 26 : (whole ? 17 : 10)
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: 4))
+                line.addLine(to: CGPoint(x: x, y: 4 + h))
+                ctx.stroke(line, with: .color(major ? Color.tbText.opacity(0.55) : Color.tbMuted.opacity(0.45)), lineWidth: major ? 1.5 : 1)
+                if major {
+                    ctx.draw(Text(tbNum(v)).font(.caption2).monospacedDigit().foregroundColor(.tbMuted),
+                             at: CGPoint(x: x, y: size.height - 8))
+                }
+            }
+        }
+        .overlay {
+            Capsule().fill(Color.tbGold).frame(width: 3, height: 34).offset(y: -7)
+        }
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.tbTrack))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { g in
+                    let startValue = dragStart ?? value
+                    if dragStart == nil { dragStart = value }
+                    let raw = startValue - Double(g.translation.width / spacing) * step
+                    value = min(max((raw / step).rounded() * step, range.lowerBound), range.upperBound)
+                }
+                .onEnded { _ in dragStart = nil }
+        )
+        .sensoryFeedback(.selection, trigger: value)
+        .accessibilityElement()
+        .accessibilityLabel("Weight")
+        .accessibilityValue("\(tbNum(value)) kilograms")
+        .accessibilityAdjustableAction { dir in
+            switch dir {
+            case .increment: value = min(value + step, range.upperBound)
+            case .decrement: value = max(value - step, range.lowerBound)
+            @unknown default: break
+            }
+        }
+    }
+}
+
+// MARK: - Log cardio
+
+/// Add or edit a cardio entry: minutes, whatever this exercise records, and optional heart rate and calories.
+struct TBCardioSheet: View {
+    let title: String
+    let fields: [TBCardioField]
+    let onSave: (TBCardioBout) -> Void
+    let onDelete: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var minutes: String
+    @State private var values: [TBCardioField: String]
+    @State private var hr: String
+    @State private var kcal: String
+
+    init(title: String, fields: [TBCardioField], start: TBCardioBout?, minutes: Double,
+         onSave: @escaping (TBCardioBout) -> Void, onDelete: (() -> Void)?) {
+        self.title = title
+        self.fields = fields
+        self.onSave = onSave
+        self.onDelete = onDelete
+        _minutes = State(initialValue: tbNum(minutes))
+        _values = State(initialValue: Dictionary(uniqueKeysWithValues: fields.compactMap { f in start?.values[f].map { (f, tbNum($0)) } }))
+        _hr = State(initialValue: start?.hr.map(String.init) ?? "")
+        _kcal = State(initialValue: start?.kcal.map(tbNum) ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    row("Minutes", $minutes, "min")
+                    ForEach(fields) { f in
+                        row(f.title, Binding(get: { values[f] ?? "" }, set: { values[f] = $0 }), f.unit)
+                    }
+                }
+                .listRowBackground(Color.tbCardAlt)
+                Section {
+                    row("Average heart rate", $hr, "bpm")
+                    row("Calories", $kcal, "kcal")
+                }
+                .listRowBackground(Color.tbCardAlt)
+                if let onDelete {
+                    Section {
+                        Button("Delete entry", role: .destructive) { onDelete(); dismiss() }
+                    }
+                    .listRowBackground(Color.tbCardAlt)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.tbCard)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let m = tbParseNumber(minutes), m > 0 else { return }
+                        var v: [TBCardioField: Double] = [:]
+                        for (f, s) in values { if let x = tbParseNumber(s) { v[f] = x } }
+                        var b = TBCardioBout(minutes: m, values: v)
+                        b.hr = Int(hr.trimmingCharacters(in: .whitespaces))
+                        b.kcal = tbParseNumber(kcal)
+                        onSave(b)
+                        dismiss()
+                    }
+                    .disabled((tbParseNumber(minutes) ?? 0) <= 0)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ title: String, _ value: Binding<String>, _ unit: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            TextField("—", text: value).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
+            Text(unit).foregroundColor(.tbMuted).frame(width: 40, alignment: .leading)
+        }
     }
 }
 
@@ -556,11 +1189,11 @@ struct TBPlansView: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(TBWorkoutPlans.builtIn) { plan in
+                ForEach(gym.allPlans) { plan in
                     Section {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(plan.schedule) · \(plan.level)").font(.caption).foregroundColor(.tbMuted)
-                            Text(plan.blurb).font(.subheadline)
+                            if !plan.blurb.isEmpty { Text(plan.blurb).font(.subheadline) }
                         }
                         ForEach(plan.days, id: \.name) { d in
                             VStack(alignment: .leading, spacing: 2) {
@@ -575,6 +1208,9 @@ struct TBPlansView: View {
                             Button { gym.startPlan(plan); dismiss() } label: {
                                 Label("Follow this plan", systemImage: "checkmark.circle").foregroundColor(.tbGold)
                             }
+                        }
+                        if plan.id.hasPrefix("custom-") {
+                            Button("Delete plan", role: .destructive) { gym.deletePlan(plan.id) }
                         }
                     } header: {
                         HStack {

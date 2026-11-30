@@ -201,17 +201,17 @@ struct TBSession: Hashable {
 
 // MARK: - Plans
 
-struct TBPlanItem: Hashable {
+struct TBPlanItem: Codable, Hashable {
     var name: String
     var target: Int
 }
 
-struct TBPlanDay: Hashable {
+struct TBPlanDay: Codable, Hashable {
     var name: String
     var items: [TBPlanItem]
 }
 
-struct TBWorkoutPlan: Hashable, Identifiable {
+struct TBWorkoutPlan: Codable, Hashable, Identifiable {
     var id: String
     var title: String
     var schedule: String
@@ -320,6 +320,8 @@ final class TBGymStore {
     var workouts: [String: [TBExerciseLog]] = [:] { didSet { save() } }
     var activePlanID: String? = nil { didSet { save() } }
     var planLastDay: Int = -1 { didSet { save() } }
+    /// Plans saved from a day's workout ("Save as plan").
+    var customPlans: [TBWorkoutPlan] = [] { didSet { save() } }
 
     @ObservationIgnored private var loading = false
 
@@ -328,6 +330,7 @@ final class TBGymStore {
         var workouts: [String: [TBExerciseLog]]?
         var activePlanID: String?
         var planLastDay: Int?
+        var customPlans: [TBWorkoutPlan]?
     }
 
     static var fileURL: URL {
@@ -357,13 +360,15 @@ final class TBGymStore {
             workouts = s.workouts ?? [:]
             activePlanID = s.activePlanID
             planLastDay = s.planLastDay ?? -1
+            customPlans = s.customPlans ?? []
         }
         return true
     }
 
     private func save() {
         guard !loading else { return }
-        let s = Snapshot(exercises: customExercises, workouts: workouts, activePlanID: activePlanID, planLastDay: planLastDay)
+        let s = Snapshot(exercises: customExercises, workouts: workouts, activePlanID: activePlanID, planLastDay: planLastDay,
+                         customPlans: customPlans.isEmpty ? nil : customPlans)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.fileURL, options: .atomic) }
     }
 
@@ -426,6 +431,30 @@ final class TBGymStore {
         setWorkout(workout(day).filter { $0.name != name }, on: day)
     }
 
+    /// Reorders the day's workout.
+    func move(from: IndexSet, to: Int, on day: Date) {
+        var logs = workout(day)
+        logs.move(fromOffsets: from, toOffset: to)
+        setWorkout(logs, on: day)
+    }
+
+    /// The best estimated 1-rep max of `name` before `day`, 0 if none.
+    func previousBest(_ name: String, before day: Date) -> Double {
+        let k = Self.key(day)
+        return history(name).filter { $0.date < k }.map(\.bestE1rm).max() ?? 0
+    }
+
+    /// Exercises with anything logged, most recently trained first.
+    var trainedExercises: [String] {
+        var seen = Set<String>(), out: [String] = []
+        for day in workouts.keys.sorted(by: >) {
+            for l in workouts[day] ?? [] where l.hasData && !seen.contains(l.name) {
+                seen.insert(l.name); out.append(l.name)
+            }
+        }
+        return out
+    }
+
     /// Every session of `name` with at least one set, oldest first.
     func history(_ name: String) -> [TBSession] {
         workouts.keys.sorted().compactMap { date in
@@ -455,7 +484,22 @@ final class TBGymStore {
 
     // ── Plans ──
 
-    var activePlan: TBWorkoutPlan? { TBWorkoutPlans.builtIn.first { $0.id == activePlanID } }
+    var allPlans: [TBWorkoutPlan] { customPlans + TBWorkoutPlans.builtIn }
+
+    var activePlan: TBWorkoutPlan? { allPlans.first { $0.id == activePlanID } }
+
+    /// Saves `items` as a one-day plan of your own and makes it the active plan.
+    func savePlan(name: String, items: [TBPlanItem]) {
+        let plan = TBWorkoutPlan(id: "custom-\(UUID().uuidString)", title: name, schedule: "Your plan", level: "Custom",
+                                 blurb: "", days: [TBPlanDay(name: name, items: items)])
+        customPlans.append(plan)
+        startPlan(plan)
+    }
+
+    func deletePlan(_ id: String) {
+        customPlans.removeAll { $0.id == id }
+        if activePlanID == id { startPlan(nil) }
+    }
 
     /// The day of the active plan to do next.
     var nextPlanDay: Int {
@@ -503,6 +547,14 @@ final class TBGymStore {
 
     static func kg(_ v: Double) -> String { tbNum(v) + " kg" }
 
+    /// "850 kg" or "4.2 t".
+    static func volumeText(_ kg: Double) -> String {
+        kg >= 1_000 ? "\(tbNum((kg / 100).rounded() / 10)) t" : "\(tbFmt0(kg)) kg"
+    }
+
+    /// Cardio entries joined with "; ".
+    static func cardioText(_ bouts: [TBCardioBout]) -> String { bouts.map(boutText).joined(separator: "; ") }
+
     static func setsText(_ sets: [TBGymSet]) -> String {
         guard let first = sets.first else { return "no sets" }
         if sets.allSatisfy({ $0.weight == first.weight }) {
@@ -531,5 +583,85 @@ final class TBGymStore {
     static func boutText(_ b: TBCardioBout) -> String {
         ([minutesText(b.minutes)] + TBCardioField.allCases.compactMap { f in b.values[f].map { fieldText(f, $0) } })
             .joined(separator: " · ")
+    }
+}
+
+// MARK: - Timers
+
+/// The rest timer between sets: when it started and after which set. Kept as a clock time, so it keeps
+/// counting while you switch screens or lock the phone. Stops showing after 30 minutes.
+enum TBRestTimer {
+    private static let startKey = "toolbox.gym.restStart"
+    private static let afterKey = "toolbox.gym.restAfter"
+    static let maxSeconds: TimeInterval = 30 * 60
+
+    static func start(after: String) {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: startKey)
+        UserDefaults.standard.set(after, forKey: afterKey)
+    }
+
+    static func stop() {
+        UserDefaults.standard.removeObject(forKey: startKey)
+        UserDefaults.standard.removeObject(forKey: afterKey)
+    }
+
+    /// When the current rest started, or nil if there isn't one (or it's gone stale).
+    static func startedAt(now: Date = Date()) -> Date? {
+        let t = UserDefaults.standard.double(forKey: startKey)
+        guard t > 0 else { return nil }
+        let d = Date(timeIntervalSince1970: t)
+        return now.timeIntervalSince(d) < maxSeconds ? d : nil
+    }
+
+    static var after: String { UserDefaults.standard.string(forKey: afterKey) ?? "" }
+}
+
+/// How long a day's workout lasts: from the first set logged (or a plan day started) to Finish. If you
+/// forget to finish, it ends on its own at your last set once you've been idle for 90 minutes.
+enum TBSessionTimer {
+    static let idle: TimeInterval = 90 * 60
+
+    private struct Session: Codable { var start: Double; var last: Double; var end: Double? }
+
+    private static func key(_ date: String) -> String { "toolbox.gym.session.\(date)" }
+
+    private static func read(_ date: String) -> Session? {
+        UserDefaults.standard.data(forKey: key(date)).flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
+    }
+
+    private static func write(_ date: String, _ s: Session) {
+        if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: key(date)) }
+    }
+
+    /// Something was logged now: starts the session, or keeps it going (reopening a finished one).
+    static func touch(_ date: String) {
+        let now = Date().timeIntervalSince1970
+        write(date, Session(start: read(date)?.start ?? now, last: now, end: nil))
+    }
+
+    static func finish(_ date: String) {
+        guard var s = read(date) else { return }
+        s.end = Date().timeIntervalSince1970
+        write(date, s)
+    }
+
+    static func running(_ date: String, now: Date = Date()) -> Bool {
+        guard let s = read(date) else { return false }
+        return s.end == nil && now.timeIntervalSince1970 - s.last < idle
+    }
+
+    /// How long it has lasted (so far, if running), or nil if there was no session.
+    static func elapsed(_ date: String, now: Date = Date()) -> TimeInterval? {
+        guard let s = read(date) else { return nil }
+        let t = now.timeIntervalSince1970
+        if let end = s.end { return end - s.start }
+        return t - s.last < idle ? t - s.start : s.last - s.start
+    }
+
+    /// "42:10", or "1:02:10" past an hour.
+    static func clock(_ seconds: TimeInterval) -> String {
+        let t = max(0, Int(seconds))
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
+                         : String(format: "%d:%02d", t / 60, t % 60)
     }
 }
