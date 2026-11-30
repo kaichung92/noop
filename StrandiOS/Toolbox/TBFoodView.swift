@@ -249,15 +249,16 @@ struct TBFoodView: View {
             }
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(left >= 0 ? (isToday ? "Eat up to" : "Under target by") : "Over target by")
+                    let known = energy.projectedOutKcal > 0
+                    Text(!known ? "Eat up to" : left >= 0 ? (isToday ? "Eat up to" : "Under target by") : "Over target by")
                         .font(.subheadline).foregroundColor(.tbMuted)
-                    Text("\(tbFmt0(abs(left))) kcal").font(.title2.bold())
-                        .foregroundColor(left >= 0 ? .tbText : .tbLossRed)
+                    Text(known ? "\(tbFmt0(abs(left))) kcal" : "—").font(.title2.bold())
+                        .foregroundColor(left >= 0 || !known ? .tbText : .tbLossRed)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(TBEnergyTarget.label(deficit)).font(.caption).foregroundColor(.tbMuted)
-                    Text("Target \(tbFmt0(target)) kcal").font(.caption.weight(.semibold)).foregroundColor(.tbMuted)
+                    Text(energy.projectedOutKcal > 0 ? "Target \(tbFmt0(target)) kcal" : "No NOOP burn yet").font(.caption.weight(.semibold)).foregroundColor(.tbMuted)
                 }
             }
             calibrationNote(cal, burn: burn, projected: energy.projectedOutKcal)

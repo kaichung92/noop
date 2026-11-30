@@ -56,7 +56,7 @@ struct CaloriesWidgetView: View {
         v.rounded().formatted(.number.grouping(.automatic).precision(.fractionLength(0)))
     }
 
-    private var left: Double? { d?.leftKcal }
+    private var left: Double? { d.flatMap { $0.targetKcal > 0 ? $0.leftKcal : nil } }
     private var leftTitle: String { (left ?? 0) >= 0 ? "Left to eat" : "Over by" }
     private var leftText: String { left.map { kcal(abs($0)) } ?? "—" }
     private var leftColor: Color { (left ?? 0) >= 0 ? StrandPalette.textPrimary : StrandPalette.statusCritical }

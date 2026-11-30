@@ -12,7 +12,9 @@ enum TBCaloriesWidgetPublisher {
     static func publish(_ data: TBEnergyData, deficit: Double = TBEnergyTarget.deficit) {
         let today = data.today()
         let entries = data.food.logs[today.day] ?? []
-        let target = max(data.targetBurn(today, calibration: data.calibration()) - deficit, 0)
+        // 0 = no NOOP burn to build a target on; the widget shows a dash for it.
+        let target = today.projectedOutKcal > 0
+            ? max(data.targetBurn(today, calibration: data.calibration()) - deficit, 0) : 0
         var snap = CaloriesWidgetData(
             day: today.day,
             inKcal: today.inKcal ?? 0,

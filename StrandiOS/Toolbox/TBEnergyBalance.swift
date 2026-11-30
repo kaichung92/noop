@@ -504,10 +504,12 @@ struct TBEnergyTile: View {
                 figure("Protein", "\(tbFmt0(protein))g", .tbProteinC)
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(left >= 0 ? "Left to eat" : "Over by").font(StrandFont.caption)
+                    // No NOOP burn yet (today or the last week): no target to measure against.
+                    let known = t.projectedOutKcal > 0
+                    Text(left >= 0 || !known ? "Left to eat" : "Over by").font(StrandFont.caption)
                         .foregroundStyle(StrandPalette.textSecondary)
-                    Text(tbFmt0(abs(left))).font(StrandFont.number(20))
-                        .foregroundStyle(left >= 0 ? StrandPalette.textPrimary : StrandPalette.statusCritical)
+                    Text(known ? tbFmt0(abs(left)) : "—").font(StrandFont.number(20))
+                        .foregroundStyle(left >= 0 || !known ? StrandPalette.textPrimary : StrandPalette.statusCritical)
                 }
                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(StrandPalette.textTertiary)
