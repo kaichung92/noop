@@ -8,6 +8,7 @@ struct TBTodayShortcuts: View {
 
     @State private var gym = TBGymStore.shared
     @State private var bodyStore = TBBodyStore.shared
+    @State private var loggingWeight = false
 
     var body: some View {
         VStack(spacing: 8) {
@@ -17,8 +18,21 @@ struct TBTodayShortcuts: View {
             HStack(spacing: 8) {
                 tile(.gym, icon: "dumbbell.fill", title: "Gym", value: gymValue, sub: gymSub)
                 tile(.body, icon: "scalemass.fill", title: "Body", value: bodyValue, sub: bodySub)
+                    .overlay(alignment: .topTrailing) {
+                        Button { loggingWeight = true } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(StrandPalette.surfaceBase)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(StrandPalette.accent))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(8)
+                        .accessibilityLabel("Log weigh-in")
+                    }
             }
         }
+        .sheet(isPresented: $loggingWeight) { TBWeighInView().environment(bodyStore) }
     }
 
     private func tile(_ screen: TBToolboxScreen, icon: String, title: String, value: String, sub: String) -> some View {
