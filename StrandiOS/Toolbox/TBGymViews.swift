@@ -79,7 +79,7 @@ struct TBSetEdit: Identifiable {
 /// Logging a set starts the rest timer, and once an exercise's planned sets are done the next one comes up.
 struct TBGymView: View {
     @Environment(TBGymStore.self) private var gym
-    @State private var day = Date()
+    @State private var day: Date
     /// The exercise brought up by hand; nil = the first one still to do.
     @State private var focus: String?
     /// Exercises moved on from with Next (or done before coming back to the day).
@@ -98,6 +98,8 @@ struct TBGymView: View {
         case addExercise, plans, importData
         var id: String { rawValue }
     }
+
+    init(day: Date = Date()) { _day = State(initialValue: day) }
 
     private var dayKey: String { TBGymStore.key(day) }
     private var isToday: Bool { Calendar.current.isDateInToday(day) }
@@ -174,7 +176,7 @@ struct TBGymView: View {
             TBGymSessionBar { confirmFinish = true }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: logged)
-        .navigationTitle("Gym")
+        .navigationTitle("Gym log")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { progressFor = current?.name ?? logs.first?.name ?? gym.trainedExercises.first ?? "" } label: {

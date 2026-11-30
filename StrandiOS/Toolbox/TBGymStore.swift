@@ -496,6 +496,31 @@ final class TBGymStore {
         startPlan(plan)
     }
 
+    /// Copies the exercises of the workout on `key` into `day`'s workout, with the sets (or minutes)
+    /// done then as each one's target. Exercises already in `day`'s workout are left as they are.
+    func repeatDay(_ key: String, on day: Date) {
+        var logs = workout(day)
+        for l in workouts[key] ?? [] where l.hasData && !logs.contains(where: { $0.name == l.name }) {
+            let minutes = Int(l.cardio.reduce(0) { $0 + $1.minutes }.rounded())
+            logs.append(TBExerciseLog(name: l.name, target: l.cardio.isEmpty ? l.sets.count : max(1, minutes),
+                                      repLow: l.repLow, repHigh: l.repHigh, note: l.note))
+        }
+        setWorkout(logs, on: day)
+    }
+
+    /// Sessions a week set by hand; 0 = follow the plan.
+    var weeklyTargetSetting: Int = UserDefaults.standard.integer(forKey: "toolbox.gym.weeklyTarget") {
+        didSet { UserDefaults.standard.set(weeklyTargetSetting, forKey: "toolbox.gym.weeklyTarget") }
+    }
+
+    /// Sessions a week to aim for: set by hand, else the first number in the active plan's schedule
+    /// ("4 days a week"), else 3.
+    var weeklyTarget: Int {
+        if weeklyTargetSetting > 0 { return weeklyTargetSetting }
+        if let n = activePlan?.schedule.split(whereSeparator: { !$0.isNumber }).first.flatMap({ Int($0) }), n > 0 { return n }
+        return 3
+    }
+
     func deletePlan(_ id: String) {
         customPlans.removeAll { $0.id == id }
         if activePlanID == id { startPlan(nil) }

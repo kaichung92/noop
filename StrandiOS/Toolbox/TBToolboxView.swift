@@ -14,7 +14,7 @@ struct TBToolboxScreenHost: View {
     var body: some View {
         switch screen {
         case .gym:
-            TBGymView().environment(TBGymStore.shared)
+            TBWorkoutsHomeView().environment(TBGymStore.shared)
         case .food:
             if let app = AppModel.shared {
                 TBFoodView(repo: app.repo, profile: app.profile).environment(TBCalorieStore.shared)
