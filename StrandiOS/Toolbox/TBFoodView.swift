@@ -207,24 +207,22 @@ struct TBFoodView: View {
 
     private var summary: some View {
         let energy = data.energy(on: day)
-        let isToday = energy.isToday
         let kcal = entries.reduce(0) { $0 + $1.kcal }
         let protein = entries.reduce(0) { $0 + ($1.protein ?? 0) }
         let carbs = entries.reduce(0) { $0 + ($1.carbs ?? 0) }
         let fat = entries.reduce(0) { $0 + ($1.fat ?? 0) }
         let sugar = entries.reduce(0) { $0 + ($1.sugar ?? 0) }
         let sugarOver = sugar > store.sugarLimit
-        let unknown = entries.filter { $0.protein == nil }.count
-        // Calorie target for the day = projected burn, corrected by the weight trend, minus the deficit.
+        // The balance is exactly the two numbers shown: in minus NOOP's out (so far, for today).
+        let out: Double? = energy.source == .none ? nil : energy.outKcal
+        let net = out.map { kcal - $0 }
+        // What's left before the target; the weight-trend adjustment, when active, scales the burn.
         let cal = data.calibration()
-        let burn = data.targetBurn(energy, calibration: cal)
-        let target = max(burn - deficit, 0)
-        let left = target - kcal
+        let left = out.map { $0 * cal.factor - deficit - kcal }
         let kp = protein * 4, kc = carbs * 4, kf = fat * 9
         let macroKcal = kp + kc + kf
-        let barMax = max(energy.projectedOutKcal, kcal, 1)
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button { shift(-1) } label: { Image(systemName: "chevron.left") }.buttonStyle(.bordered)
                 Spacer()
@@ -234,62 +232,65 @@ struct TBFoodView: View {
                     .disabled(isShowingToday)
             }
 
-            // In vs out
-            HStack(alignment: .top) {
-                TBStat(label: "In", value: tbFmt0(kcal), sub: "kcal eaten", color: .tbGold, size: 24)
-                TBStat(label: "Out", value: energy.source == .none ? "—" : tbFmt0(energy.outKcal),
-                       sub: energy.source == .none ? "no NOOP data" : (isToday ? "burned so far" : "burned"), size: 24)
-                TBStat(label: "Net", value: entries.isEmpty || energy.source == .none ? "—" : tbSigned(kcal - energy.outKcal),
-                       sub: isToday ? "so far" : "for the day", size: 24)
-            }
+            // Balance
             VStack(alignment: .leading, spacing: 4) {
-                TBBar(segments: [(kcal / barMax, left < 0 ? .tbLossRed : .tbGold)])
-                TBBar(segments: [(energy.outKcal / barMax, .tbMuted),
-                                 ((energy.projectedOutKcal - energy.outKcal) / barMax, Color.tbMuted.opacity(0.35))])
-            }
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    let known = energy.projectedOutKcal > 0
-                    Text(!known ? "Eat up to" : left >= 0 ? (isToday ? "Eat up to" : "Under target by") : "Over target by")
-                        .font(.subheadline).foregroundColor(.tbMuted)
-                    Text(known ? "\(tbFmt0(abs(left))) kcal" : "—").font(.title2.bold())
-                        .foregroundColor(left >= 0 || !known ? .tbText : .tbLossRed)
+                Text("BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(net.map { "\(tbSigned($0)) kcal" } ?? "—")
+                        .font(.system(size: 30, weight: .bold)).monospacedDigit()
+                        .foregroundColor(net.map { $0 <= 0 ? Color.tbProteinC : Color.tbLossRed } ?? Color.tbMuted)
+                    Spacer()
+                    if let left {
+                        Text(left >= 0 ? "\(tbFmt0(left)) left" : "\(tbFmt0(-left)) over")
+                            .font(.subheadline).monospacedDigit()
+                            .foregroundColor(left >= 0 ? .tbMuted : .tbLossRed)
+                    }
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(TBEnergyTarget.label(deficit)).font(.caption).foregroundColor(.tbMuted)
-                    Text(energy.projectedOutKcal > 0 ? "Target \(tbFmt0(target)) kcal" : "No NOOP burn yet").font(.caption.weight(.semibold)).foregroundColor(.tbMuted)
-                }
+                Text("\(tbFmt0(kcal)) in · \(out.map(tbFmt0) ?? "—") out")
+                    .font(.footnote).monospacedDigit().foregroundColor(.tbMuted)
+                CaloriesBalanceBar(net: net, target: -deficit, height: 6)
+                    .padding(.top, 6)
+                calibrationNote(cal)
             }
-            calibrationNote(cal, burn: burn, projected: energy.projectedOutKcal)
 
             Divider().overlay(Color.tbStroke)
 
             // Nutrition
-            VStack(alignment: .leading, spacing: 8) {
-                TBStat(label: "Protein", value: "\(tbFmt0(protein)) / \(tbFmt0(store.proteinGoal)) g",
-                       sub: protein >= store.proteinGoal ? "Goal hit" : "\(tbFmt0(store.proteinGoal - protein)) g to go",
-                       color: .tbProteinC, size: 20)
-                TBBar(segments: [(protein / store.proteinGoal, .tbProteinC)])
-            }
-            HStack(alignment: .top) {
-                TBStat(label: "Carbs", value: "\(tbFmt0(carbs)) g", sub: macroShare(kc, macroKcal), color: .tbCarbsC, size: 20)
-                TBStat(label: "Fat", value: "\(tbFmt0(fat)) g", sub: macroShare(kf, macroKcal), color: .tbFatC, size: 20)
-                TBStat(label: "Sugar", value: "\(tbFmt0(sugar)) / \(tbFmt0(store.sugarLimit)) g",
-                       sub: sugarOver ? "\(tbFmt0(sugar - store.sugarLimit)) g over" : "\(tbFmt0(store.sugarLimit - sugar)) g left",
-                       color: sugarOver ? .tbLossRed : .tbSugarC, size: 20)
+            HStack(alignment: .center, spacing: 12) {
+                ProteinHalfGauge(grams: protein, goal: store.proteinGoal, width: 118)
+                HStack(alignment: .top, spacing: 8) {
+                    macroColumn("Carbs", "\(tbFmt0(carbs))g", pct(kc, macroKcal), .tbCarbsC)
+                    macroColumn("Fat", "\(tbFmt0(fat))g", pct(kf, macroKcal), .tbFatC)
+                    macroColumn("Sugar", "\(tbFmt0(sugar))g",
+                                sugarOver ? "\(tbFmt0(sugar - store.sugarLimit)) over" : "of \(tbFmt0(store.sugarLimit))",
+                                sugarOver ? .tbLossRed : .tbSugarC, alert: sugarOver)
+                }
             }
             if macroKcal > 0 {
-                TBBar(segments: [(kp / macroKcal, .tbProteinC), (kc / macroKcal, .tbCarbsC), (kf / macroKcal, .tbFatC)])
-                Text(splitText(kp, kc, kf, unknown: unknown)).font(.caption).foregroundColor(.tbMuted)
+                VStack(alignment: .leading, spacing: 6) {
+                    TBBar(segments: [(kp / macroKcal, .tbProteinC), (kc / macroKcal, .tbCarbsC), (kf / macroKcal, .tbFatC)])
+                    Text("Calories from protein \(pct(kp, macroKcal)) · carbs \(pct(kc, macroKcal)) · fat \(pct(kf, macroKcal))")
+                        .font(.caption).foregroundColor(.tbMuted)
+                }
             }
         }
         .padding(.vertical, 6)
     }
 
+    private func macroColumn(_ label: String, _ value: String, _ sub: String, _ color: Color, alert: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label.uppercased()).font(.system(size: 10.5, weight: .medium)).tracking(0.7).foregroundColor(.tbMuted)
+            Text(value).font(.system(size: 20, weight: .bold)).monospacedDigit().foregroundColor(color)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            Text(sub).font(.caption).monospacedDigit().foregroundColor(alert ? .tbLossRed : .tbMuted)
+                .lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// A short tag when the weight trend has moved the target; nothing otherwise.
     @ViewBuilder
-    private func calibrationNote(_ cal: TBCalibration, burn: Double, projected: Double) -> some View {
+    private func calibrationNote(_ cal: TBCalibration) -> some View {
         if cal.isActive {
             Label("\(String(format: "%+.0f%%", (cal.factor - 1) * 100)) from weight trend", systemImage: "scalemass")
                 .font(.caption).foregroundColor(.tbMuted)
@@ -300,16 +301,7 @@ struct TBFoodView: View {
         total > 0 ? "\(Int((part / total * 100).rounded()))%" : "—"
     }
 
-    private func splitText(_ kp: Double, _ kc: Double, _ kf: Double, unknown: Int) -> String {
-        let total = kp + kc + kf
-        let split = "Calories from protein \(pct(kp, total)) · carbs \(pct(kc, total)) · fat \(pct(kf, total))"
-        guard unknown > 0 else { return split }
-        return split + " · \(unknown) item\(unknown == 1 ? "" : "s") without macros"
-    }
 
-    private func macroShare(_ part: Double, _ total: Double) -> String {
-        total > 0 ? "\(pct(part, total)) of kcal" : "—"
-    }
 
     private var dayTitle: String {
         let nice = day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))

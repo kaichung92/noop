@@ -140,3 +140,40 @@ struct CaloriesCardContent: View {
         "\(caloriesFmt(balance.inKcal)) in · \(balance.outKcal.map(caloriesFmt) ?? "—") out"
     }
 }
+
+/// Half-circle gauge for protein on the Calories screen: fills from 0 to the goal.
+struct ProteinHalfGauge: View {
+    let grams: Double
+    let goal: Double
+    var width: CGFloat = 120
+    var lineWidth: CGFloat = 10
+
+    private var fraction: Double { goal > 0 ? min(max(grams / goal, 0), 1) : 0 }
+
+    var body: some View {
+        let r = (width - lineWidth) / 2
+        ZStack(alignment: .bottom) {
+            Circle().trim(from: 0.5, to: 1)
+                .stroke(StrandPalette.surfaceInset, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .frame(width: r * 2, height: r * 2)
+                .offset(y: r - lineWidth / 2)
+            Circle().trim(from: 0.5, to: 0.5 + 0.5 * fraction)
+                .stroke(StrandPalette.statusPositive, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .frame(width: r * 2, height: r * 2)
+                .offset(y: r - lineWidth / 2)
+            VStack(spacing: 0) {
+                Text("\(caloriesFmt(grams))g")
+                    .font(.system(size: width * 0.17, weight: .bold)).monospacedDigit()
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text("protein · of \(caloriesFmt(goal))")
+                    .font(.system(size: width * 0.09)).foregroundStyle(StrandPalette.textSecondary)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .frame(width: width, height: r + lineWidth, alignment: .bottom)
+        .clipped()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Protein \(caloriesFmt(grams)) of \(caloriesFmt(goal)) grams")
+    }
+}
