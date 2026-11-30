@@ -18,6 +18,26 @@ struct TBBackupFile: Codable {
                      body: try? Data(contentsOf: TBBodyStore.fileURL))
     }
 
+    /// Adds Toolbox data to NOOP's full backup (More → Backup & sync) and restores it from there.
+    static func registerWithNOOPBackup() {
+        BackupExtras.export = {
+            var out: [String: Data] = [:]
+            if let d = try? Data(contentsOf: TBCalorieStore.fileURL) { out["toolbox-calories.json"] = d }
+            if let d = try? Data(contentsOf: TBGymStore.fileURL) { out["toolbox-gym.json"] = d }
+            if let d = try? Data(contentsOf: TBBodyStore.fileURL) { out["toolbox-body.json"] = d }
+            return out
+        }
+        // A full restore relaunches NOOP, so writing the files is enough; the stores read them at launch.
+        BackupExtras.restore = { extras in
+            func put(_ name: String, _ url: URL) {
+                if let d = extras[name] { try? d.write(to: url, options: .atomic) }
+            }
+            put("toolbox-calories.json", TBCalorieStore.fileURL)
+            put("toolbox-gym.json", TBGymStore.fileURL)
+            put("toolbox-body.json", TBBodyStore.fileURL)
+        }
+    }
+
     /// Writes each part back to its file and reloads the stores.
     @MainActor
     func restore() {
