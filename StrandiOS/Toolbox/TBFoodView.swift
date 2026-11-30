@@ -170,17 +170,17 @@ struct TBFoodView: View {
     @ViewBuilder
     private func addMenuItems(meal: TBMeal?) -> some View {
         if TBCameraPicker.isAvailable {
-            Button { open(.aiCamera, meal) } label: { Label("Snap a meal (AI)", systemImage: "camera") }
+            Button { startAdd(.aiCamera, meal) } label: { Label("Snap a meal (AI)", systemImage: "camera") }
         }
-        Button { open(.aiEstimate, meal) } label: { Label("AI estimate from photos or text", systemImage: "sparkles") }
-        Button { open(.addFood, meal) } label: { Label("Search foods", systemImage: "magnifyingglass") }
-        Button { open(.quickAdd, meal) } label: { Label("Quick add calories", systemImage: "bolt.fill") }
+        Button { startAdd(.aiEstimate, meal) } label: { Label("AI estimate from photos or text", systemImage: "sparkles") }
+        Button { startAdd(.addFood, meal) } label: { Label("Search foods", systemImage: "magnifyingglass") }
+        Button { startAdd(.quickAdd, meal) } label: { Label("Quick add calories", systemImage: "bolt.fill") }
         if meal == nil {
-            Button { open(.newRecipe, nil) } label: { Label("New recipe", systemImage: "list.bullet.rectangle") }
+            Button { startAdd(.newRecipe, nil) } label: { Label("New recipe", systemImage: "list.bullet.rectangle") }
         }
     }
 
-    private func open(_ s: Sheet, _ meal: TBMeal?) {
+    private func startAdd(_ s: Sheet, _ meal: TBMeal?) {
         store.mealForNextAdd = meal
         if let meal { expanded.insert(meal) }
         sheet = s
