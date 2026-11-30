@@ -1,0 +1,152 @@
+import SwiftUI
+import StrandDesign
+
+/// Toolbox (fork): the calories card drawn on the Today strip and in the medium Calories widget, so both
+/// show the same numbers the same way. A ¾ protein ring (0 → goal) beside a calorie balance bar centred on
+/// zero: deficit grows left in green, surplus right in red, with a tick at the target.
+struct CaloriesBalance: Equatable {
+    var inKcal: Double
+    /// NOOP's calories figure so far; nil when NOOP has none.
+    var outKcal: Double?
+    /// The burn the day's target is built on (NOOP's day figure or usual burn, trend-adjusted); nil = unknown.
+    var burnKcal: Double?
+    /// Target deficit, kcal/day (negative = surplus target).
+    var deficit: Double
+    var proteinG: Double
+    var proteinGoalG: Double
+
+    /// In minus the day's burn. Negative = deficit.
+    var net: Double? { burnKcal.map { inKcal - $0 } }
+    /// Calories left before the target (negative = over).
+    var left: Double? { burnKcal.map { $0 - deficit - inKcal } }
+    var proteinFraction: Double { proteinGoalG > 0 ? min(max(proteinG / proteinGoalG, 0), 1) : 0 }
+}
+
+func caloriesFmt(_ v: Double) -> String {
+    v.rounded().formatted(.number.grouping(.automatic).precision(.fractionLength(0)))
+}
+
+private func caloriesSigned(_ v: Double) -> String {
+    let r = v.rounded()
+    return r == 0 ? "0" : (r > 0 ? "+" : "−") + caloriesFmt(abs(r))
+}
+
+/// ¾ ring, open at the bottom, like NOOP's Charge / Effort / Rest rings.
+struct ProteinRing: View {
+    let grams: Double
+    let goal: Double
+    var size: CGFloat = 96
+    var lineWidth: CGFloat = 9
+
+    private var fraction: Double { goal > 0 ? min(max(grams / goal, 0), 1) : 0 }
+
+    var body: some View {
+        ZStack {
+            Circle().trim(from: 0, to: 0.75)
+                .stroke(StrandPalette.surfaceInset, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(135))
+            Circle().trim(from: 0, to: 0.75 * fraction)
+                .stroke(StrandPalette.statusPositive, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(135))
+            VStack(spacing: 0) {
+                Text("\(caloriesFmt(grams))g")
+                    .font(.system(size: size * 0.2, weight: .bold)).monospacedDigit()
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text("protein").font(.system(size: size * 0.11)).foregroundStyle(StrandPalette.textSecondary)
+            }
+            Text("\(Int((fraction * 100).rounded()))%")
+                .font(.system(size: size * 0.11, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(fraction >= 1 ? StrandPalette.statusPositive : StrandPalette.textSecondary)
+                .offset(y: size * 0.4)
+        }
+        .padding(lineWidth / 2)
+        .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Protein \(caloriesFmt(grams)) of \(caloriesFmt(goal)) grams")
+    }
+}
+
+/// Calorie balance centred on zero. The scale widens to fit whatever the day reaches, so there is no cap.
+struct CaloriesBalanceBar: View {
+    let net: Double?
+    /// Target net (−deficit).
+    let target: Double
+    var height: CGFloat = 12
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let range = max(1_000, abs(net ?? 0) + 150, abs(target) + 150)
+            let x: (Double) -> CGFloat = { CGFloat((min(max($0, -range), range) + range) / (2 * range)) * w }
+            ZStack(alignment: .leading) {
+                Capsule().fill(StrandPalette.surfaceInset)
+                if let net {
+                    let a = x(min(net, 0)), b = x(max(net, 0))
+                    Rectangle()
+                        .fill(net <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical)
+                        .frame(width: max(b - a, 0))
+                        .offset(x: a)
+                }
+                Rectangle().fill(StrandPalette.textTertiary)
+                    .frame(width: 2, height: height + 8).offset(x: x(0) - 1)
+                Rectangle().fill(StrandPalette.textPrimary)
+                    .frame(width: 2, height: height + 8).offset(x: x(target) - 1)
+            }
+        }
+        .frame(height: height)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Ring on the left, balance on the right.
+struct CaloriesCardContent: View {
+    let balance: CaloriesBalance
+    var ringSize: CGFloat = 96
+    var compact = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: compact ? 12 : 14) {
+            ProteinRing(grams: balance.proteinG, goal: balance.proteinGoalG, size: ringSize,
+                        lineWidth: compact ? 8 : 9)
+            VStack(alignment: .leading, spacing: compact ? 5 : 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "scalemass").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(StrandPalette.metricAmber)
+                        Text("BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1)
+                            .foregroundStyle(StrandPalette.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    if let left = balance.left {
+                        Text(left >= 0 ? "\(caloriesFmt(left)) left" : "\(caloriesFmt(-left)) over")
+                            .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(left >= 0 ? StrandPalette.textSecondary : StrandPalette.statusCritical)
+                    }
+                }
+                Text(balance.net.map { "\(caloriesSigned($0)) kcal" } ?? "—")
+                    .font(.system(size: compact ? 20 : 22, weight: .bold)).monospacedDigit()
+                    .foregroundStyle(balance.net.map { $0 <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical }
+                                     ?? StrandPalette.textSecondary)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                CaloriesBalanceBar(net: balance.net, target: -balance.deficit, height: compact ? 10 : 12)
+                HStack {
+                    Text("In \(caloriesFmt(balance.inKcal))")
+                    Spacer(minLength: 4)
+                    Text(outText)
+                }
+                .font(.system(size: 11)).monospacedDigit()
+                .foregroundStyle(StrandPalette.textSecondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// NOOP's figure so far; when the balance uses a bigger day estimate, that too.
+    private var outText: String {
+        guard let out = balance.outKcal else { return "Out —" }
+        if let burn = balance.burnKcal, burn - out >= 50 { return "Out \(caloriesFmt(out)) · day ~\(caloriesFmt(burn))" }
+        return "Out \(caloriesFmt(out))"
+    }
+}

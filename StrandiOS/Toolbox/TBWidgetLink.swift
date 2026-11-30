@@ -15,6 +15,7 @@ enum TBCaloriesWidgetPublisher {
         // 0 = no NOOP burn to build a target on; the widget shows a dash for it.
         let target = today.projectedOutKcal > 0
             ? max(data.targetBurn(today, calibration: data.calibration()) - deficit, 0) : 0
+        let burn: Double? = today.projectedOutKcal > 0 ? data.targetBurn(today, calibration: data.calibration()) : nil
         var snap = CaloriesWidgetData(
             day: today.day,
             inKcal: today.inKcal ?? 0,
@@ -24,13 +25,15 @@ enum TBCaloriesWidgetPublisher {
             proteinGoalG: data.food.proteinGoal,
             carbsG: entries.reduce(0) { $0 + ($1.carbs ?? 0) },
             fatG: entries.reduce(0) { $0 + ($1.fat ?? 0) },
-            updated: Date())
+            updated: Date(),
+            burnKcal: burn, deficitKcal: deficit, outKnown: today.source != .none)
         // Ignore changes under 1 kcal / 1 g and the timestamp, so redraws don't reload the widget.
         if let last, last.day == snap.day,
            abs(last.inKcal - snap.inKcal) < 1, abs(last.outKcal - snap.outKcal) < 1,
            abs(last.targetKcal - snap.targetKcal) < 1, abs(last.proteinG - snap.proteinG) < 1,
            abs(last.carbsG - snap.carbsG) < 1, abs(last.fatG - snap.fatG) < 1,
-           last.proteinGoalG == snap.proteinGoalG {
+           last.proteinGoalG == snap.proteinGoalG, last.outKnown == snap.outKnown,
+           abs((last.burnKcal ?? -1) - (snap.burnKcal ?? -1)) < 1, last.deficitKcal == snap.deficitKcal {
             return
         }
         snap.updated = Date()

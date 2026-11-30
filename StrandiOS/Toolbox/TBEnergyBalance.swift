@@ -493,31 +493,21 @@ struct TBEnergyTile: View {
         let left = TBEnergyMath.remaining(burn: data.targetBurn(t, calibration: data.calibration()),
                                           eaten: t.inKcal ?? 0, deficit: TBEnergyTarget.deficit)
         let protein = food.entries(TBDay.todayDate(repo)).reduce(0) { $0 + ($1.protein ?? 0) }
+        let known = t.projectedOutKcal > 0
+        let balance = CaloriesBalance(
+            inKcal: t.inKcal ?? 0, outKcal: t.source == .none ? nil : t.outKcal,
+            burnKcal: known ? data.targetBurn(t, calibration: data.calibration()) : nil,
+            deficit: TBEnergyTarget.deficit, proteinG: protein, proteinGoalG: food.proteinGoal)
         NavigationLink {
             TBToolboxScreenHost(screen: .food)
                 .background(StrandPalette.surfaceBase.ignoresSafeArea())
                 .navigationBarTitleDisplayMode(.inline)
         } label: {
-            HStack(spacing: 14) {
-                figure("In", tbFmt0(t.inKcal ?? 0), .tbGold)
-                figure("Out", t.source == .none ? "—" : tbFmt0(t.outKcal), .tbMuted)
-                figure("Protein", "\(tbFmt0(protein))g", .tbProteinC)
-                Spacer(minLength: 4)
-                VStack(alignment: .trailing, spacing: 2) {
-                    // No NOOP burn yet (today or the last week): no target to measure against.
-                    let known = t.projectedOutKcal > 0
-                    Text(left >= 0 || !known ? "Left to eat" : "Over by").font(StrandFont.caption)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                    Text(known ? tbFmt0(abs(left)) : "—").font(StrandFont.number(20))
-                        .foregroundStyle(left >= 0 || !known ? StrandPalette.textPrimary : StrandPalette.statusCritical)
-                }
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(StrandPalette.textTertiary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(NoopPanelSurface(cornerRadius: 18, surfaceOpacity: surfaceOpacity))
-            .contentShape(Rectangle())
+            CaloriesCardContent(balance: balance, ringSize: 96)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(NoopPanelSurface(cornerRadius: 18, surfaceOpacity: surfaceOpacity))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .task(id: "\(t.day)|\(t.inKcal ?? 0)|\(Int(t.outKcal))|\(Int(left))|\(Int(protein))|\(repo.days.count)") {
@@ -527,14 +517,4 @@ struct TBEnergyTile: View {
         .accessibilityLabel("Calories: \(tbFmt0(t.inKcal ?? 0)) in, \(tbFmt0(t.outKcal)) out, \(tbFmt0(protein)) grams protein, \(tbFmt0(abs(left))) \(left >= 0 ? "left to eat" : "over")")
     }
 
-    private func figure(_ label: String, _ value: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Circle().fill(color).frame(width: 6, height: 6)
-                Text(label).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
-            }
-            Text(value).font(StrandFont.number(18)).foregroundStyle(StrandPalette.textPrimary)
-                .lineLimit(1).minimumScaleFactor(0.7)
-        }
-    }
 }

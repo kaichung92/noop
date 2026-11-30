@@ -15,16 +15,31 @@ public struct CaloriesWidgetData: Codable, Equatable {
     public var carbsG: Double
     public var fatG: Double
     public var updated: Date
+    /// The burn the target is built on; nil when NOOP has no burn figure. (Optional: older snapshots lack it.)
+    public var burnKcal: Double?
+    /// Target deficit, kcal/day.
+    public var deficitKcal: Double?
+    /// Whether NOOP had a calories figure for the day.
+    public var outKnown: Bool?
 
     public init(day: String, inKcal: Double, outKcal: Double, targetKcal: Double, proteinG: Double,
-                proteinGoalG: Double, carbsG: Double, fatG: Double, updated: Date) {
+                proteinGoalG: Double, carbsG: Double, fatG: Double, updated: Date,
+                burnKcal: Double? = nil, deficitKcal: Double? = nil, outKnown: Bool? = nil) {
         self.day = day; self.inKcal = inKcal; self.outKcal = outKcal; self.targetKcal = targetKcal
         self.proteinG = proteinG; self.proteinGoalG = proteinGoalG; self.carbsG = carbsG; self.fatG = fatG
         self.updated = updated
+        self.burnKcal = burnKcal; self.deficitKcal = deficitKcal; self.outKnown = outKnown
     }
 
     /// Positive = left to eat, negative = over.
     public var leftKcal: Double { targetKcal - inKcal }
+
+    /// The figures as the shared calories card draws them.
+    var balance: CaloriesBalance {
+        CaloriesBalance(inKcal: inKcal, outKcal: outKnown == false ? nil : outKcal,
+                        burnKcal: burnKcal ?? (targetKcal > 0 ? targetKcal + (deficitKcal ?? 0) : nil),
+                        deficit: deficitKcal ?? 0, proteinG: proteinG, proteinGoalG: proteinGoalG)
+    }
 
     public static let kind = "CaloriesWidget"
     private static let storageKey = "noop.widget.calories"
@@ -41,7 +56,7 @@ public struct CaloriesWidgetData: Codable, Equatable {
 
     public static let placeholder = CaloriesWidgetData(
         day: "", inKcal: 1_450, outKcal: 1_620, targetKcal: 2_210, proteinG: 92, proteinGoalG: 160,
-        carbsG: 160, fatG: 48, updated: Date())
+        carbsG: 160, fatG: 48, updated: Date(), burnKcal: 2_093, deficitKcal: 550, outKnown: true)
 
     /// NOOP's day key for `now`: the calendar date 4 hours earlier, the same 04:00 rollover the app uses
     /// before it knows about waking. The widget uses it to tell a stale snapshot from today's.

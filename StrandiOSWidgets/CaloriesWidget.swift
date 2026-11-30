@@ -92,32 +92,36 @@ struct CaloriesWidgetView: View {
         .widgetURL(CaloriesWidgetData.Link.open)
     }
 
+    /// The medium (4×2) widget: the same card as the Today strip, with Snap / Add / Quick underneath.
     private var medium: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                header
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(leftTitle).font(.system(size: 11)).foregroundStyle(StrandPalette.textSecondary)
-                    Text(leftText).font(.system(size: 30, weight: .bold)).monospacedDigit()
-                        .foregroundStyle(leftColor).minimumScaleFactor(0.6).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 12) {
-                    stat("In", d.map { kcal($0.inKcal) } ?? "0", StrandPalette.accent)
-                    stat("Out", d.map { kcal($0.outKcal) } ?? "—", StrandPalette.textTertiary)
-                    stat("Carbs", d.map { "\(kcal($0.carbsG))g" } ?? "—", StrandPalette.gold)
-                    stat("Fat", d.map { "\(kcal($0.fatG))g" } ?? "—", StrandPalette.statusWarning)
-                }
-                proteinBar
+        let balance = d?.balance ?? CaloriesBalance(inKcal: 0, outKcal: nil, burnKcal: nil,
+                                                    deficit: entry.data?.deficitKcal ?? 0, proteinG: 0,
+                                                    proteinGoalG: entry.data?.proteinGoalG ?? 0)
+        return VStack(spacing: 8) {
+            CaloriesCardContent(balance: balance, ringSize: 84, compact: true)
+            HStack(spacing: 6) {
+                pill("Snap", "camera.fill", CaloriesWidgetData.Link.snap)
+                pill("Add", "magnifyingglass", CaloriesWidgetData.Link.add)
+                pill("Quick", "bolt.fill", CaloriesWidgetData.Link.quick)
             }
-            VStack(spacing: 6) {
-                button("Snap", "camera.fill", CaloriesWidgetData.Link.snap)
-                button("Add", "magnifyingglass", CaloriesWidgetData.Link.add)
-                button("Quick", "bolt.fill", CaloriesWidgetData.Link.quick)
+            if entry.data == nil || entry.stale {
+                Text(footnote).font(.system(size: 9)).foregroundStyle(StrandPalette.textTertiary)
             }
-            .frame(width: 74)
         }
         .widgetURL(CaloriesWidgetData.Link.open)
+    }
+
+    private func pill(_ title: String, _ icon: String, _ url: URL) -> some View {
+        Link(destination: url) {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                Text(title).font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(StrandPalette.accent)
+            .frame(maxWidth: .infinity)
+            .frame(height: 26)
+            .background(Capsule().fill(StrandPalette.accent.opacity(0.15)))
+        }
     }
 
     private var header: some View {
@@ -160,17 +164,6 @@ struct CaloriesWidgetView: View {
         }
     }
 
-    private func button(_ title: String, _ icon: String, _ url: URL) -> some View {
-        Link(destination: url) {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 14, weight: .semibold))
-                Text(title).font(.system(size: 10, weight: .semibold))
-            }
-            .foregroundStyle(StrandPalette.surfaceBase)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 12).fill(StrandPalette.accent))
-        }
-    }
 
     // ── Lock Screen ──
 
