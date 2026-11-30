@@ -351,6 +351,9 @@ struct StrandiOSApp: App {
         // HealthKitBridge.sync guards on `auth == .authorized`, so the scenePhase trigger stays a
         // safe no-op until the user opts in.
         .onChange(of: scenePhase, initial: true) { _, phase in
+            // Toolbox (fork): bring the Calories widget up to date on every foreground and background, not
+            // only when the Today strip happens to redraw.
+            if phase != .inactive { Task { @MainActor in await TBCaloriesWidgetPublisher.publishNow(force: phase == .background) } }
             if phase == .active {
                 CoachBriefScheduler.activateIfEnabled { await model.coach.generateBrief() }
                 model.drainPendingIntents(router: router)

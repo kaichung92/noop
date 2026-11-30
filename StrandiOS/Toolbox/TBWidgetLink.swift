@@ -9,7 +9,9 @@ import StrandDesign
 enum TBCaloriesWidgetPublisher {
     private static var last: CaloriesWidgetData?
 
-    static func publish(_ data: TBEnergyData, deficit: Double = TBEnergyTarget.deficit) {
+    /// `force` writes and reloads even when nothing changed (on leaving the app), so the widget can never
+    /// be left on a snapshot taken before NOOP's data finished loading.
+    static func publish(_ data: TBEnergyData, deficit: Double = TBEnergyTarget.deficit, force: Bool = false) {
         let today = data.today()
         let entries = data.food.logs[today.day] ?? []
         // 0 = no NOOP burn to build a target on; the widget shows a dash for it.
@@ -28,7 +30,7 @@ enum TBCaloriesWidgetPublisher {
             updated: Date(),
             burnKcal: burn, deficitKcal: deficit, outKnown: today.source != .none)
         // Ignore changes under 1 kcal / 1 g and the timestamp, so redraws don't reload the widget.
-        if let last, last.day == snap.day,
+        if !force, let last, last.day == snap.day,
            abs(last.inKcal - snap.inKcal) < 1, abs(last.outKcal - snap.outKcal) < 1,
            abs(last.targetKcal - snap.targetKcal) < 1, abs(last.proteinG - snap.proteinG) < 1,
            abs(last.carbsG - snap.carbsG) < 1, abs(last.fatG - snap.fatG) < 1,
@@ -40,6 +42,13 @@ enum TBCaloriesWidgetPublisher {
         snap.save()
         last = snap
         WidgetCenter.shared.reloadTimelines(ofKind: CaloriesWidgetData.kind)
+    }
+
+    /// Publishes from the running app (Apple Health calories refreshed first).
+    static func publishNow(force: Bool) async {
+        guard let app = AppModel.shared else { return }
+        await TBAppleCalories.shared.refresh(app.repo)
+        publish(TBEnergyData(repo: app.repo, profile: app.profile, food: .shared, bodyStore: .shared), force: force)
     }
 
 }
