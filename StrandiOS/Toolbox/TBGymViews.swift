@@ -219,6 +219,7 @@ struct TBGymView: View {
         }
         .onAppear(perform: loadDay)
         .onChange(of: dayKey) { _, _ in loadDay() }
+        .onChange(of: finished) { _, names in TBGymFinished.set(names, dayKey) }
     }
 
     // MARK: State
@@ -228,14 +229,11 @@ struct TBGymView: View {
         focus = nil
         let l = logs
         let lastLogged = l.lastIndex(where: \.hasData) ?? 0
-        finished = Set(l.prefix(lastLogged).filter(\.hasData).map(\.name))
+        finished = TBGymFinished.get(dayKey).union(l.prefix(lastLogged).filter(\.hasData).map(\.name))
     }
 
     /// Whether `l` has reached its planned sets (weights) or minutes (cardio, or any entry without a plan).
-    private func reachedTarget(_ l: TBExerciseLog) -> Bool {
-        if !l.cardio.isEmpty { return l.target.map { l.cardio.reduce(0) { $0 + $1.minutes } >= Double($0) } ?? true }
-        return l.target.map { l.sets.count >= $0 } ?? false
-    }
+    private func reachedTarget(_ l: TBExerciseLog) -> Bool { TBGymFinished.reachedTarget(l) }
 
     private func isDone(_ l: TBExerciseLog) -> Bool { finished.contains(l.name) || reachedTarget(l) }
 

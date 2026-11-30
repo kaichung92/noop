@@ -10,6 +10,9 @@ struct TBWorkoutsHomeView: View {
     @State private var pickedDay: String?
     /// The day whose gym log is open.
     @State private var openDay: Date?
+    /// Bumped on coming back from the log, so state kept outside the store (what was moved past, the
+    /// session) is read again.
+    @State private var refresh = 0
 
     private static var calendar: Calendar {
         var c = Calendar(identifier: .gregorian)
@@ -32,6 +35,7 @@ struct TBWorkoutsHomeView: View {
         }
         .background(Color.tbBg)
         .navigationTitle("Workouts")
+        .onAppear { refresh += 1 }
         .navigationDestination(item: $openDay) { d in
             TBGymView(day: d).environment(gym)
         }
@@ -40,25 +44,52 @@ struct TBWorkoutsHomeView: View {
     // MARK: Today
 
     private var todayCard: some View {
+        _ = refresh
         let logs = gym.workout(Date())
-        let done = logs.filter(\.hasData).count
+        let done = TBGymFinished.doneCount(logs, todayKey)
         let sets = logs.reduce(0) { $0 + $1.sets.count }
+        let running = TBSessionTimer.running(todayKey)
+        // Finished: every exercise done or moved past, or the session finished (or gone idle) with something logged.
+        let complete = !logs.isEmpty && logs.contains(where: \.hasData)
+            && (done == logs.count || (!running && TBSessionTimer.elapsed(todayKey) != nil))
         return VStack(alignment: .leading, spacing: 4) {
-            tbCaps("Today · \(Date().formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))", .tbGold)
-            if !logs.isEmpty {
+            tbCaps("Today · \(Date().formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))",
+                   complete ? .tbProteinC : .tbGold)
+            if complete {
+                let lifted = logs.filter(\.hasData).count
+                let volume = logs.reduce(0.0) { $0 + $1.sets.reduce(0) { $0 + $1.weight * Double($1.reps) } }
+                let minutes = TBSessionTimer.elapsed(todayKey).map { $0 / 60 }
+                let parts: [String?] = ["\(lifted) exercise\(lifted == 1 ? "" : "s")",
+                                        sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil,
+                                        sets > 0 ? TBGymStore.volumeText(volume) : nil,
+                                        minutes.flatMap { $0 >= 1 ? TBGymStore.minutesText($0) : nil }]
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill").foregroundColor(.tbProteinC)
+                            Text(workoutTitle(logs)).font(.system(size: 18, weight: .bold)).foregroundColor(.tbText).lineLimit(1)
+                        }
+                        Text("Done · " + parts.compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Open") { openDay = Date() }
+                        .buttonStyle(TBPillButtonStyle(compact: true))
+                }
+            } else if !logs.isEmpty {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(workoutTitle(logs)).font(.system(size: 18, weight: .bold)).foregroundColor(.tbText).lineLimit(1)
                         TimelineView(.periodic(from: .now, by: 1)) { ctx in
                             let running = TBSessionTimer.running(todayKey, now: ctx.date)
                             let clock = TBSessionTimer.elapsed(todayKey, now: ctx.date).map(TBSessionTimer.clock)
-                            Text(["\(done) of \(logs.count) exercises", sets > 0 ? "\(sets) sets" : nil,
+                            Text(["\(done) of \(logs.count) exercises", sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil,
                                   running ? clock : nil].compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption).monospacedDigit().foregroundColor(.tbMuted)
                         }
                     }
                     Spacer(minLength: 8)
-                    Button(done == logs.count && done > 0 ? "Open" : "Continue") { openDay = Date() }
+                    Button("Continue") { openDay = Date() }
                         .buttonStyle(TBPillButtonStyle(prominent: true, compact: true))
                 }
             } else if let plan = gym.activePlan, !plan.days.isEmpty {
@@ -91,7 +122,7 @@ struct TBWorkoutsHomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NoopPanelSurface(cornerRadius: 22))
         .overlay {
-            if !logs.isEmpty && TBSessionTimer.running(todayKey) {
+            if !complete && running {
                 RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.tbGold.opacity(0.75), lineWidth: 1)
             }
         }

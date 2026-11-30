@@ -613,6 +613,33 @@ final class TBGymStore {
 
 // MARK: - Timers
 
+/// Exercises moved past with Next (done, or skipped) on each day, so the Workouts home and a reopened
+/// log agree on what's left. Kept outside gym.json, which stays in the Android Toolbox's shape.
+enum TBGymFinished {
+    private static func key(_ date: String) -> String { "toolbox.gym.finished.\(date)" }
+
+    static func get(_ date: String) -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: key(date)) ?? [])
+    }
+
+    static func set(_ names: Set<String>, _ date: String) {
+        if names.isEmpty { UserDefaults.standard.removeObject(forKey: key(date)) }
+        else { UserDefaults.standard.set(names.sorted(), forKey: key(date)) }
+    }
+
+    /// Whether `l` has reached its planned sets (weights) or minutes (cardio, or any entry without a plan).
+    static func reachedTarget(_ l: TBExerciseLog) -> Bool {
+        if !l.cardio.isEmpty { return l.target.map { l.cardio.reduce(0) { $0 + $1.minutes } >= Double($0) } ?? true }
+        return l.target.map { l.sets.count >= $0 } ?? false
+    }
+
+    /// Exercises on `date` that are done: moved past, or at their planned sets.
+    static func doneCount(_ logs: [TBExerciseLog], _ date: String) -> Int {
+        let moved = get(date)
+        return logs.filter { moved.contains($0.name) || reachedTarget($0) }.count
+    }
+}
+
 /// The rest timer between sets: when it started and after which set. Kept as a clock time, so it keeps
 /// counting while you switch screens or lock the phone. Stops showing after 30 minutes.
 enum TBRestTimer {
