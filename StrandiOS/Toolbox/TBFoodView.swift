@@ -118,7 +118,6 @@ struct TBFoodView: View {
 
     private func mealGroup(_ meal: TBMeal, _ items: [TBLogEntry]) -> some View {
         let kcal = items.reduce(0) { $0 + $1.kcal }
-        let protein = items.reduce(0) { $0 + ($1.protein ?? 0) }
         let isOpen = Binding(get: { expanded.contains(meal) },
                              set: { if $0 { expanded.insert(meal) } else { expanded.remove(meal) } })
         return DisclosureGroup(isExpanded: isOpen) {
@@ -146,22 +145,51 @@ struct TBFoodView: View {
                 Label("Add to \(meal.title.lowercased())", systemImage: "plus").font(.subheadline).foregroundColor(.tbGold)
             }
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: meal.icon).foregroundColor(.tbGold).frame(width: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(meal.title).font(.system(size: 16, weight: .semibold)).foregroundColor(.tbText)
-                    if !expanded.contains(meal) {
-                        Text(items.map(\.name).joined(separator: ", "))
-                            .font(.caption).foregroundColor(.tbMuted).lineLimit(1)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: meal.icon).foregroundColor(.tbGold).frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(meal.title).font(.system(size: 16, weight: .semibold)).foregroundColor(.tbText)
+                        if !expanded.contains(meal) {
+                            Text(items.map(\.name).joined(separator: ", "))
+                                .font(.caption).foregroundColor(.tbMuted).lineLimit(1)
+                        }
                     }
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
+                    Spacer()
                     Text("\(tbFmt0(kcal)) kcal").font(.system(size: 15, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
-                    Text("P \(tbFmt0(protein))g").font(.caption).monospacedDigit().foregroundColor(.tbProteinC)
                 }
+                mealMacros(items)
             }
         }
+    }
+
+    /// The meal's calories split by protein / carbs / fat, with the four grams under it.
+    @ViewBuilder
+    private func mealMacros(_ items: [TBLogEntry]) -> some View {
+        let hasMacros = items.contains { $0.protein != nil || $0.carbs != nil || $0.fat != nil }
+        if hasMacros {
+            let p = items.reduce(0) { $0 + ($1.protein ?? 0) }
+            let c = items.reduce(0) { $0 + ($1.carbs ?? 0) }
+            let f = items.reduce(0) { $0 + ($1.fat ?? 0) }
+            let sg = items.reduce(0) { $0 + ($1.sugar ?? 0) }
+            let total = max(p * 4 + c * 4 + f * 9, 1)
+            VStack(alignment: .leading, spacing: 5) {
+                TBBar(segments: [(p * 4 / total, .tbProteinC), (c * 4 / total, .tbCarbsC), (f * 9 / total, .tbFatC)], height: 6)
+                HStack(spacing: 12) {
+                    macroGrams("P", p, .tbProteinC)
+                    macroGrams("C", c, .tbCarbsC)
+                    macroGrams("F", f, .tbFatC)
+                    macroGrams("S", sg, .tbSugarC)
+                }
+            }
+            .padding(.leading, 32)
+        }
+    }
+
+    private func macroGrams(_ letter: String, _ grams: Double, _ color: Color) -> some View {
+        (Text(letter).fontWeight(.semibold).foregroundColor(color)
+         + Text(" \(tbFmt0(grams))g").foregroundColor(.tbMuted))
+            .font(.caption).monospacedDigit()
     }
 
     // ── Add ──
