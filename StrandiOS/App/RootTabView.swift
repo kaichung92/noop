@@ -481,7 +481,6 @@ struct RootTabView: View {
                     MoreRow("Gym tracker", "dumbbell", .toolboxGym)
                     MoreRow("Calories & food", "fork.knife", .toolboxFood)
                     MoreRow("Weight & body fat", "scalemass.fill", .toolboxBody)
-                    MoreRow("Toolbox backup", "externaldrive.fill", .toolboxBackup)
                     MoreRow("Live", "waveform.path.ecg", .live)
                     MoreRow("Workouts", "figure.run", .workouts)
                     MoreRow("Lift Log", "dumbbell.fill", .liftLog)
@@ -611,7 +610,7 @@ private enum MoreDestination: Hashable {
     case live, workouts, liftLog, health, labBook, stress, breathe, intervals, rhythm
     case fusedRecord, appleHealth, miBand, dataSources, backupSync, shortcutsExport, noopLimitations
     case alarms, automations, testCentre, siriShortcuts, powerSaving, settings
-    case toolboxGym, toolboxFood, toolboxBody, toolboxBackup
+    case toolboxGym, toolboxFood, toolboxBody
 
     @ViewBuilder var destination: some View {
         switch self {
@@ -646,7 +645,6 @@ private enum MoreDestination: Hashable {
         case .toolboxGym:      TBToolboxScreenHost(screen: .gym)
         case .toolboxFood:     TBToolboxScreenHost(screen: .food)
         case .toolboxBody:     TBToolboxScreenHost(screen: .body)
-        case .toolboxBackup:   TBBackupView()
         }
     }
 }

@@ -32,12 +32,6 @@ final class TBCalorieStore {
         return dir.appendingPathComponent("toolbox-calories.json")
     }
 
-    /// Re-reads the file (after a Toolbox backup is restored) and resends every day to NOOP's Nutrition.
-    func reloadFromDisk() {
-        load()
-        syncedAllThisLaunch = false
-        syncAllToNOOPOnce()
-    }
 
     init() { load() }
 

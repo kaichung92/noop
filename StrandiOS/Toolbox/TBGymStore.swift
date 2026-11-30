@@ -336,8 +336,6 @@ final class TBGymStore {
         return dir.appendingPathComponent("toolbox-gym.json")
     }
 
-    /// Re-reads the file after a Toolbox backup is restored.
-    func reloadFromDisk() { load() }
 
     init() { load() }
 

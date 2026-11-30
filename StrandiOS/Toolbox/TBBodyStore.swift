@@ -39,11 +39,6 @@ final class TBBodyStore {
         return dir.appendingPathComponent("toolbox-body.json")
     }
 
-    /// Re-reads the file after a Toolbox backup is restored.
-    func reloadFromDisk() {
-        if let data = try? Data(contentsOf: Self.fileURL) { _ = apply(data, merge: false) }
-        syncWeightToNOOP()
-    }
 
     init() {
         if let data = try? Data(contentsOf: Self.fileURL) { apply(data, merge: false) }
