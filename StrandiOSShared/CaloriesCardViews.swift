@@ -15,8 +15,8 @@ struct CaloriesBalance: Equatable {
     var proteinG: Double
     var proteinGoalG: Double
 
-    /// In minus the day's burn. Negative = deficit.
-    var net: Double? { burnKcal.map { inKcal - $0 } }
+    /// In minus NOOP's out so far, exactly the two numbers the card shows. Negative = deficit.
+    var net: Double? { outKcal.map { inKcal - $0 } }
     /// Calories left before the target (negative = over).
     var left: Double? { burnKcal.map { $0 - deficit - inKcal } }
     var proteinFraction: Double { proteinGoalG > 0 ? min(max(proteinG / proteinGoalG, 0), 1) : 0 }
@@ -55,10 +55,6 @@ struct ProteinRing: View {
                     .lineLimit(1).minimumScaleFactor(0.6)
                 Text("protein").font(.system(size: size * 0.11)).foregroundStyle(StrandPalette.textSecondary)
             }
-            Text("\(Int((fraction * 100).rounded()))%")
-                .font(.system(size: size * 0.11, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(fraction >= 1 ? StrandPalette.statusPositive : StrandPalette.textSecondary)
-                .offset(y: size * 0.4)
         }
         .padding(lineWidth / 2)
         .frame(width: size, height: size)
@@ -117,22 +113,14 @@ struct CaloriesCardContent: View {
             ProteinRing(grams: balance.proteinG, goal: balance.proteinGoalG, size: ringSize,
                         lineWidth: compact ? 8 : 9)
             VStack(alignment: .leading, spacing: compact ? 5 : 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "scalemass").font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(StrandPalette.metricAmber)
-                        Text("BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                    }
-                    Spacer(minLength: 4)
-                    if let left = balance.left {
-                        Text(left >= 0 ? "\(caloriesFmt(left)) left" : "\(caloriesFmt(-left)) over")
-                            .font(.system(size: 11, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(left >= 0 ? StrandPalette.textSecondary : StrandPalette.statusCritical)
-                    }
+                HStack(spacing: 5) {
+                    Image(systemName: "scalemass").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(StrandPalette.metricAmber)
+                    Text("BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1)
+                        .foregroundStyle(StrandPalette.textSecondary)
                 }
                 Text(balance.net.map { "\(caloriesSigned($0)) kcal" } ?? "—")
-                    .font(.system(size: compact ? 20 : 22, weight: .bold)).monospacedDigit()
+                    .font(.system(size: compact ? 22 : 24, weight: .bold)).monospacedDigit()
                     .foregroundStyle(balance.net.map { $0 <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical }
                                      ?? StrandPalette.textSecondary)
                     .lineLimit(1).minimumScaleFactor(0.7)
@@ -141,26 +129,14 @@ struct CaloriesCardContent: View {
                     .foregroundStyle(StrandPalette.textSecondary)
                     .lineLimit(1).minimumScaleFactor(0.75)
                 CaloriesBalanceBar(net: balance.net, target: -balance.deficit, height: compact ? 5 : 6)
-                    .padding(.top, 2)
+                    .padding(.top, 3)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    /// "In 1,475 · Out 2,093 · target −550". Out is NOOP's figure so far; when the balance uses a bigger
-    /// day estimate, that is shown too.
+    /// "1,475 in · 2,093 out": the two numbers the balance is made of.
     private var detailText: String {
-        var parts = ["In \(caloriesFmt(balance.inKcal))"]
-        if let out = balance.outKcal {
-            if let burn = balance.burnKcal, burn - out >= 50 {
-                parts.append("Out \(caloriesFmt(out)) (~\(caloriesFmt(burn)))")
-            } else {
-                parts.append("Out \(caloriesFmt(out))")
-            }
-        } else {
-            parts.append("Out —")
-        }
-        parts.append("target \(caloriesSigned(-balance.deficit))")
-        return parts.joined(separator: " · ")
+        "\(caloriesFmt(balance.inKcal)) in · \(balance.outKcal.map(caloriesFmt) ?? "—") out"
     }
 }
