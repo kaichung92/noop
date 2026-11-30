@@ -384,6 +384,17 @@ struct TBExercisePickerView: View {
     @State private var muscle: String?
     @State private var creating = false
 
+    /// The search text as an exercise name ("cable fly" → "Cable Fly").
+    private var typedName: String {
+        query.trimmingCharacters(in: .whitespaces).capitalized
+    }
+
+    private var newLabel: String {
+        let n = typedName
+        let exact = gym.allExercises.contains { $0.name.caseInsensitiveCompare(n) == .orderedSame }
+        return n.isEmpty || exact ? "New exercise" : "Add \u{201C}\(n)\u{201D} as a new exercise"
+    }
+
     private var matches: [TBExerciseDef] {
         let words = query.lowercased().split(separator: " ").map(String.init)
         return gym.allExercises.filter { e in
@@ -400,6 +411,9 @@ struct TBExercisePickerView: View {
                         .listRowBackground(Color.clear)
                 }
                 Section {
+                    Button { creating = true } label: {
+                        Label(newLabel, systemImage: "plus.circle.fill").foregroundColor(.tbGold)
+                    }
                     ForEach(matches) { e in
                         let added = gym.workout(day).contains { $0.name == e.name }
                         Button {
@@ -431,12 +445,20 @@ struct TBExercisePickerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { creating = true } label: { Image(systemName: "square.and.pencil") }
-                        .accessibilityLabel("New exercise")
-                }
             }
-            .sheet(isPresented: $creating) { TBExerciseFormView().environment(gym) }
+            .sheet(isPresented: $creating) {
+                // A new exercise starts from the search text and the muscle chip, and goes straight into
+                // the day's workout.
+                TBExerciseFormView(initialName: typedName, initialMuscle: muscle) { name in
+                    gym.addToWorkout(name, on: day)
+                    // Close this picker once the form's sheet has finished closing.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(400))
+                        dismiss()
+                    }
+                }
+                .environment(gym)
+            }
         }
     }
 }
@@ -444,6 +466,10 @@ struct TBExercisePickerView: View {
 struct TBExerciseFormView: View {
     @Environment(TBGymStore.self) private var gym
     @Environment(\.dismiss) private var dismiss
+    var initialName = ""
+    var initialMuscle: String? = nil
+    /// Called with the new exercise's name after it is saved.
+    var onCreated: ((String) -> Void)? = nil
     @State private var name = ""
     @State private var muscle = "Chest"
     @State private var repLow = 8
@@ -495,6 +521,10 @@ struct TBExerciseFormView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { save() } }
             }
+            .onAppear {
+                if name.isEmpty { name = initialName }
+                if let initialMuscle { muscle = initialMuscle }
+            }
         }
     }
 
@@ -513,6 +543,7 @@ struct TBExerciseFormView: View {
                                           increment: tbParseNumber(increment) ?? 2.5))
         }
         dismiss()
+        onCreated?(n)
     }
 }
 
