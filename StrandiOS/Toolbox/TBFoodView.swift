@@ -158,7 +158,8 @@ struct TBFoodView: View {
                     Spacer()
                     Text("\(tbFmt0(kcal)) kcal").font(.system(size: 15, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
                 }
-                mealMacros(items)
+                // Macros only when the meal is open, so the closed list stays one line per meal.
+                if expanded.contains(meal) { mealMacros(items) }
             }
         }
     }
