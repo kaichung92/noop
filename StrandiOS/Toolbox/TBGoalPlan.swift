@@ -311,6 +311,12 @@ final class TBGoalReviewer {
         } else {
             lines.append("Goal: none set.")
         }
+        if let since = body.goalSince, body.goalWeight != nil || body.goalFat != nil {
+            let start = body.averages(on: since)
+            var then = "Goal set on \(since)"
+            if let w = start.weight { then += ", when they were \(f1(w)) kg" + (start.fat.map { " at \(f1($0))% body fat" } ?? "") }
+            lines.append(then)
+        }
         if let w = body.currentWeight {
             var now = "Now (7-day averages): \(f1(w)) kg"
             if let f = body.currentFat {
@@ -326,7 +332,7 @@ final class TBGoalReviewer {
             lines.append("Starting plan: \(plan.phase.title), \(tbFmt0(plan.deficit)) kcal/day under burn, protein \(tbFmt0(plan.protein)) g/day"
                          + (plan.etaWeeks.map { ", about \(Int($0.rounded())) weeks" } ?? ""))
         }
-        lines.append("Targets in use now: \(tbFmt0(TBEnergyTarget.deficit)) kcal/day under burn, protein \(tbFmt0(food.proteinGoal)) g/day")
+        lines.append("Targets in use now: \(tbFmt0(TBEnergyTarget.deficit)) kcal/day under burn (\(TBEnergyTarget.isFromGoal ? "from the body goal" : "set by hand")), protein \(tbFmt0(food.proteinGoal)) g/day, sugar under \(tbFmt0(food.sugarLimit)) g/day")
 
         let cal = data.calibration()
         if cal.isActive, let observed = cal.observedBurn {
@@ -362,14 +368,29 @@ final class TBGoalReviewer {
 
         // Food and burn.
         lines.append("")
-        lines.append("Food and burn per day, last \(window) days (date, kcal eaten, protein g, kcal burned per the strap; - = not logged):")
+        lines.append("Food and burn per day, last \(window) days (date, kcal eaten, protein g, carbs g, fat g, sugar g, kcal burned per the strap; - = not logged):")
         for d in data.days(window + 1).filter({ !$0.isToday }) {
             let logged = food.logs[d.day] ?? []
-            let protein = logged.reduce(0) { $0 + ($1.protein ?? 0) }
+            func grams(_ k: (TBLogEntry) -> Double?) -> String { logged.isEmpty ? "-" : tbFmt0(logged.reduce(0) { $0 + (k($1) ?? 0) }) }
             let eaten = d.inKcal.map { tbFmt0($0) } ?? "-"
-            let p = logged.isEmpty ? "-" : tbFmt0(protein)
             let out = d.source == .none ? "-" : tbFmt0(d.outKcal)
-            lines.append("\(weekday(d.day)) \(d.day), \(eaten), \(p), \(out)")
+            lines.append("\(weekday(d.day)) \(d.day), \(eaten), \(grams { $0.protein }), \(grams { $0.carbs }), \(grams { $0.fat }), \(grams { $0.sugar }), \(out)")
+        }
+        // What was eaten, item by item, on the last few days.
+        let itemDays = (1...3).compactMap { back -> String? in
+            TBDay.date(today).flatMap { Calendar.current.date(byAdding: .day, value: -back, to: $0) }
+                .map { TBCalorieStore.dayFormat.string(from: $0) }
+        }
+        let itemLines = itemDays.compactMap { day -> String? in
+            guard let logged = food.logs[day], !logged.isEmpty else { return nil }
+            return "\(weekday(day)) \(day): " + logged.map { e in
+                "\(e.mealOrDefault.title.lowercased()) \(e.name) (\(tbFmt0(e.kcal)) kcal\(e.protein.map { ", \(tbFmt0($0)) g protein" } ?? ""))"
+            }.joined(separator: "; ")
+        }
+        if !itemLines.isEmpty {
+            lines.append("")
+            lines.append("Foods logged, last 3 days:")
+            lines += itemLines
         }
 
         // Gym.
@@ -382,7 +403,7 @@ final class TBGoalReviewer {
             let lifts = logs.filter { !$0.sets.isEmpty }
             let sets = lifts.reduce(0) { $0 + $1.sets.count }
             let cardio = logs.reduce(0.0) { $0 + $1.cardio.reduce(0) { $0 + $1.minutes } }
-            var s = "\(weekday(day)) \(day): "
+            var s = "\(weekday(day)) \(day)" + (TBSessionTimer.elapsed(day).flatMap { $0 >= 60 ? " (\(Int($0 / 60)) min session)" : nil } ?? "") + ": "
             if !lifts.isEmpty {
                 s += lifts.map { l -> String in
                     let top = l.sets.max { ($0.weight, $0.reps) < ($1.weight, $1.reps) }
@@ -393,6 +414,35 @@ final class TBGoalReviewer {
             lines.append(s)
         }
         if gym.isEmpty { lines.append("none logged") }
+
+        let store = TBGymStore.shared
+        if let plan = store.activePlan, !plan.days.isEmpty {
+            let next = plan.days[store.nextPlanDay]
+            lines.append("Workout plan: \(plan.title) (\(plan.schedule)); next day: \(next.name) — "
+                         + next.items.map { "\($0.name) \($0.target)" }.joined(separator: ", "))
+        } else {
+            lines.append("Workout plan: none")
+        }
+        var weekCal = Calendar(identifier: .gregorian)
+        weekCal.firstWeekday = 2
+        if let weekStart = weekCal.dateInterval(of: .weekOfYear, for: TBDay.date(today) ?? Date())?.start {
+            let startKey = TBGymStore.key(weekStart)
+            let sessions = store.workouts.filter { $0.key >= startKey && $0.key <= today && $0.value.contains(where: \.hasData) }.count
+            lines.append("Sessions this week (from Monday): \(sessions) of a \(store.weeklyTarget)-a-week target")
+        }
+
+        // All-time bests for the lifts trained most recently.
+        let bests = store.trainedExercises.filter { !store.exercise($0).isCardio }.prefix(10).compactMap { name -> String? in
+            let sessions = store.history(name)
+            guard let best = sessions.max(by: { $0.bestE1rm < $1.bestE1rm }),
+                  let set = best.sets.max(by: { $0.e1rm < $1.e1rm }) else { return nil }
+            return "\(name): \(tbNum(set.weight)) kg × \(set.reps) on \(best.date) (≈ \(Int(set.e1rm.rounded())) kg 1-rep max), \(sessions.count) sessions"
+        }
+        if !bests.isEmpty {
+            lines.append("")
+            lines.append("Best sets, all time (most recently trained lifts):")
+            lines += bests
+        }
         return lines
     }
 

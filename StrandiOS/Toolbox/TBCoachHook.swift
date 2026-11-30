@@ -7,8 +7,8 @@ import Foundation
 enum TBCoachHook {
     static func register() {
         CoachContextExtras.block = { block() }
-        // About 28 days of food and weigh-ins plus the gym log.
-        CoachContextExtras.estimatedTokens = { 1_500 }
+        // About 28 days of food and weigh-ins, three days of items, the gym log and best lifts.
+        CoachContextExtras.estimatedTokens = { 2_500 }
     }
 
     static func block() -> String? {
@@ -18,7 +18,7 @@ enum TBCoachHook {
         let data = TBEnergyData(repo: app.repo, profile: app.profile, food: food, bodyStore: body)
 
         var lines = [
-            "TOOLBOX (the user's body goal, weigh-ins, food log and gym log, kept in this app):",
+            "TOOLBOX (the user's body goal, weigh-ins, food log, workout plan and gym log, kept in this app):",
             "Calorie targets are kcal per day under the strap's burn (negative = surplus). Scale body fat is "
                 + "noisy, so read it as a multi-week trend. A day with no food logged is missing data, not a fast.",
         ]
