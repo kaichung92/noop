@@ -21,6 +21,9 @@ enum CoachContextExtras {
     /// Draws the card for one proposed change in a reply. Nil when no app layer takes changes: the
     /// blocks are then hidden from the reply and nothing is offered.
     static var actionCard: (@MainActor (CoachActionBlock) -> AnyView)? = nil
+    /// Whether an ordinary ```json (or unlabelled) code block in a reply is really a proposed change
+    /// written with the wrong fence. Claimed blocks are treated as action blocks.
+    static var claimsBlock: (@MainActor (String) -> Bool)? = nil
 }
 
 /// One proposed change in a Coach reply: a fenced `noop-action` block holding a JSON object. Nothing is
@@ -33,6 +36,7 @@ struct CoachActionBlock {
     let isLatest: Bool
 }
 
+@MainActor
 enum CoachActionText {
     static let fence = "```noop-action"
     /// Questions the reply suggests asking next: a JSON array of strings.
@@ -42,7 +46,7 @@ enum CoachActionText {
     /// suggests. A block whose closing fence has not arrived yet (the reply is still streaming) is
     /// hidden and not returned.
     static func split(_ text: String) -> (text: String, blocks: [String], followUps: [String]) {
-        guard text.contains(fence) || text.contains(followUpFence) else { return (text, [], []) }
+        guard text.contains("```") else { return (text, [], []) }
         var shown = "", blocks: [String] = [], followUps: [String] = []
         var rest = Substring(text)
         while true {
@@ -56,7 +60,36 @@ enum CoachActionText {
             rest = after[end.upperBound...]
         }
         shown += rest
+        if let claim = CoachContextExtras.claimsBlock {
+            let claimed = claimFences(shown, claim: claim)
+            shown = claimed.text
+            blocks += claimed.blocks
+        }
         return (shown.trimmingCharacters(in: .whitespacesAndNewlines), blocks, followUps)
+    }
+
+    /// Pulls out the ```json and unlabelled code blocks that `claim` recognises as a proposed change, so
+    /// a change written with the wrong fence still becomes a card instead of raw JSON in the reply.
+    private static func claimFences(_ text: String, claim: (String) -> Bool) -> (text: String, blocks: [String]) {
+        var out = "", blocks: [String] = []
+        var rest = Substring(text)
+        while let open = rest.range(of: "```") {
+            let afterOpen = rest[open.upperBound...]
+            guard let newline = afterOpen.firstIndex(of: "\n"),
+                  let close = afterOpen[newline...].range(of: "```") else { break }
+            let lang = afterOpen[..<newline].trimmingCharacters(in: .whitespaces).lowercased()
+            let body = afterOpen[afterOpen.index(after: newline)..<close.lowerBound]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if (lang.isEmpty || lang == "json" || lang.hasPrefix("noop")) && claim(body) {
+                out += rest[..<open.lowerBound]
+                blocks.append(body)
+            } else {
+                out += rest[..<close.upperBound]
+            }
+            rest = afterOpen[close.upperBound...]
+        }
+        out += rest
+        return (out, blocks)
     }
 
     /// The questions in a follow-up block: a JSON array of strings, or failing that one per line.

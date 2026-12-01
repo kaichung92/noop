@@ -11,6 +11,7 @@ enum TBCoachActions {
     static func register() {
         CoachContextExtras.systemAddendum = { guide }
         CoachContextExtras.actionCard = { AnyView(TBCoachActionCard(block: $0)) }
+        CoachContextExtras.claimsBlock = { TBCoachAction.decode($0) != nil }
     }
 
     static let guide = """
@@ -25,13 +26,15 @@ enum TBCoachActions {
     their question. Never say a change has been made; say they can tap Apply.
     The "no code blocks" rule does not apply to these blocks: the app hides them and shows a card.
 
-    To propose a change, end your reply with one fenced block per change, exactly like this:
+    To propose a change, end your reply with one fenced block per change, exactly like this, the \
+    fence labelled noop-action and the JSON always including "type":
     ```noop-action
-    {"type": "set_deficit", "kcal": 300}
+    {"type": "set_protein", "grams": 160}
     ```
     Each block holds one valid JSON object with no comments. The types:
-    - set_deficit: {"kcal": number} calories a day under the strap's burn (negative = surplus), or \
-    {"follow_goal": true} to go back to the body goal's own figure.
+    - set_deficit: {"kcal": number} the daily calorie target as calories UNDER the strap's burn. \
+    Positive is a deficit (300 = eat 300 below burn); negative is a surplus (-200 = eat 200 above \
+    burn). Or {"follow_goal": true} to go back to the body goal's own figure.
     - set_protein: {"grams": number} the daily protein target.
     - set_goal: {"weight": kg, "fat": percent} the body goal; either or both.
     - log_weight: {"weight": kg, "fat": percent, "date": "yyyy-MM-dd"}; fat and date are optional, \
@@ -99,7 +102,8 @@ enum TBCoachActions {
 
 /// One proposed change, decoded from a block's JSON.
 struct TBCoachAction: Decodable {
-    var type: String
+    /// Missing when the model left it out; `kind` then works it out from the fields given.
+    var type: String?
     var kcal: Double?
     var followGoal: Bool?
     var grams: Double?
@@ -141,12 +145,28 @@ struct TBCoachAction: Decodable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let data = json.data(using: .utf8),
-              let action = try? decoder.decode(TBCoachAction.self, from: data), action.isValid else { return nil }
-        return action
+              var action = try? decoder.decode(TBCoachAction.self, from: data) else { return nil }
+        if action.type == nil { action.type = action.inferredType }
+        return action.isValid ? action : nil
+    }
+
+    var kind: String { type ?? "" }
+
+    /// The type a block without one must be, from its fields. Weight without a date could be a goal or
+    /// a weigh-in, so it stays unknown.
+    private var inferredType: String? {
+        if grams != nil { return "set_protein" }
+        if followGoal != nil || kcal != nil { return "set_deficit" }
+        if items != nil { return "log_food" }
+        if days != nil { return "save_plan" }
+        if sessions != nil { return "set_weekly_target" }
+        if exercises != nil { return "add_exercises" }
+        if weight != nil && date != nil { return "log_weight" }
+        return nil
     }
 
     private var isValid: Bool {
-        switch type {
+        switch kind {
         case "set_deficit": return followGoal == true || kcal.map { (-1_500...1_500).contains($0) } == true
         case "set_protein": return grams.map { (30...400).contains($0) } == true
         case "set_goal":
@@ -174,7 +194,7 @@ struct TBCoachAction: Decodable {
     @MainActor
     func preview() -> TBActionPreview {
         let body = TBBodyStore.shared, food = TBCalorieStore.shared, gym = TBGymStore.shared
-        switch type {
+        switch kind {
         case "set_deficit":
             let now = TBEnergyTarget.deficit
             let new = followGoal == true ? (body.plan?.deficit ?? now) : (kcal ?? now)
@@ -260,7 +280,7 @@ struct TBCoachAction: Decodable {
     func apply() -> () -> Void {
         let body = TBBodyStore.shared, food = TBCalorieStore.shared, gym = TBGymStore.shared
         let repo = AppModel.shared?.repo
-        switch type {
+        switch kind {
         case "set_deficit":
             let wasFromGoal = TBEnergyTarget.fromGoal, wasManual = TBEnergyTarget.manualDeficit
             let wasOverride = body.planOverride

@@ -131,7 +131,7 @@ enum TBCoachHook {
             var s = "Latest weekly review (\(r.date)): \(r.verdictTitle). \(r.summary)"
             if !r.actions.isEmpty { s += " Actions: " + r.actions.joined(separator: " ") }
             if let d = r.deficit, let p = r.protein {
-                s += " Recommended \(tbFmt0(d)) kcal/day under burn and \(tbFmt0(p)) g protein"
+                s += " Recommended \(tbCalorieTargetText(d)) and \(tbFmt0(p)) g protein"
                     + (r.applied == true ? " (applied)." : " (not applied).")
             }
             lines += ["", s]

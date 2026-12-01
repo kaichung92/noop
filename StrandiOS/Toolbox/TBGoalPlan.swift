@@ -105,6 +105,14 @@ struct TBGoalPlan: Equatable {
     }
 }
 
+/// How a calorie target is put to an AI: the sign spelled out, since "-200 kcal under burn" reads as a
+/// deficit to a model when it is a 200 kcal surplus.
+func tbCalorieTargetText(_ d: Double) -> String {
+    if d > 0 { return "a \(tbFmt0(d)) kcal/day deficit (eat \(tbFmt0(d)) below burn)" }
+    if d < 0 { return "a \(tbFmt0(-d)) kcal/day surplus (eat \(tbFmt0(-d)) above burn)" }
+    return "maintenance (eat at burn)"
+}
+
 /// "250 under burn", "200 over burn", "At burn".
 func tbDeficitText(_ d: Double) -> String {
     if abs(d) < 1 { return "At burn" }
@@ -329,10 +337,10 @@ final class TBGoalReviewer {
             lines.append("Weight trend over the last 4 weeks: \(String(format: "%+.2f", t)) kg/week")
         }
         if let plan {
-            lines.append("Starting plan: \(plan.phase.title), \(tbFmt0(plan.deficit)) kcal/day under burn, protein \(tbFmt0(plan.protein)) g/day"
+            lines.append("Starting plan: \(plan.phase.title), \(tbCalorieTargetText(plan.deficit)), protein \(tbFmt0(plan.protein)) g/day"
                          + (plan.etaWeeks.map { ", about \(Int($0.rounded())) weeks" } ?? ""))
         }
-        lines.append("Targets in use now: \(tbFmt0(TBEnergyTarget.deficit)) kcal/day under burn (\(TBEnergyTarget.isFromGoal ? "from the body goal" : "set by hand")), protein \(tbFmt0(food.proteinGoal)) g/day, sugar under \(tbFmt0(food.sugarLimit)) g/day")
+        lines.append("Targets in use now: \(tbCalorieTargetText(TBEnergyTarget.deficit)) (\(TBEnergyTarget.isFromGoal ? "from the body goal" : "set by hand")), protein \(tbFmt0(food.proteinGoal)) g/day, sugar under \(tbFmt0(food.sugarLimit)) g/day")
 
         let cal = data.calibration()
         if cal.isActive, let observed = cal.observedBurn {
