@@ -1056,6 +1056,8 @@ struct TBExercisePickerView: View {
     @State private var query = ""
     @State private var muscle: String?
     @State private var creating = false
+    /// Exercises added while the picker is open, for the Done count.
+    @State private var addedHere: Set<String> = []
 
     /// The search text as an exercise name ("cable fly" → "Cable Fly").
     private var typedName: String {
@@ -1088,10 +1090,17 @@ struct TBExercisePickerView: View {
                         Label(newLabel, systemImage: "plus.circle.fill").foregroundColor(.tbGold)
                     }
                     ForEach(matches) { e in
-                        let added = gym.workout(day).contains { $0.name == e.name }
+                        let entry = gym.workout(day).first { $0.name == e.name }
+                        let added = entry != nil
+                        // Tap to add, tap again to take it back out (only while nothing is logged on it).
+                        // The picker stays open so a whole workout can be picked in one go.
                         Button {
-                            gym.addToWorkout(e.name, on: day)
-                            dismiss()
+                            if let entry {
+                                if !entry.hasData { gym.remove(e.name, on: day); addedHere.remove(e.name) }
+                            } else {
+                                gym.addToWorkout(e.name, on: day)
+                                addedHere.insert(e.name)
+                            }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1103,7 +1112,7 @@ struct TBExercisePickerView: View {
                                 Image(systemName: added ? "checkmark" : "plus").foregroundColor(added ? .tbProteinC : .tbMuted)
                             }
                         }
-                        .disabled(added)
+                        .disabled(entry?.hasData == true)
                         .swipeActions {
                             if e.custom { Button("Delete", role: .destructive) { gym.deleteExercise(e.name) } }
                         }
@@ -1117,18 +1126,18 @@ struct TBExercisePickerView: View {
             .navigationTitle("Add exercise")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(addedHere.isEmpty ? "Done" : "Done (\(addedHere.count))") { dismiss() }
+                }
             }
+            .sensoryFeedback(.selection, trigger: addedHere.count)
             .sheet(isPresented: $creating) {
                 // A new exercise starts from the search text and the muscle chip, and goes straight into
                 // the day's workout.
                 TBExerciseFormView(initialName: typedName, initialMuscle: muscle) { name in
                     gym.addToWorkout(name, on: day)
-                    // Close this picker once the form's sheet has finished closing.
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(400))
-                        dismiss()
-                    }
+                    addedHere.insert(name)
+                    query = ""
                 }
                 .environment(gym)
             }
