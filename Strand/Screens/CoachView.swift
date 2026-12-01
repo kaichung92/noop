@@ -68,15 +68,89 @@ struct CoachView: View {
     #if os(iOS)
     /// iPhone (fork): no subtitle, so the conversation gets the room.
     private static let subtitleText: LocalizedStringKey? = nil
-    /// iPhone (fork): the conversation fills the screen down to the suggestions and the composer, which
-    /// sit just above the tab bar.
-    private var transcriptHeight: CGFloat { max(320, UIScreen.main.bounds.height - 390) }
     #else
     private static let subtitleText: LocalizedStringKey? =
         "Ask about your charge, effort, rest and workouts, grounded in your own numbers."
     #endif
 
-    var body: some View {
+    /// iPhone (fork): once connected, Coach is a fixed chat screen like a messaging app. The page itself
+    /// does not scroll; only the conversation does, and the suggestions and the composer stay pinned at
+    /// the bottom, riding up with the keyboard. Setup, and macOS, keep the scrolling scaffold.
+    @ViewBuilder
+    private var screen: some View {
+        #if os(iOS)
+        if coach.isConfigured {
+            chatScreen
+        } else {
+            scaffold
+        }
+        #else
+        scaffold
+        #endif
+    }
+
+    #if os(iOS)
+    private var chatScreen: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            chatHeader
+            transcript
+                .frame(maxHeight: .infinity)
+            if let error = coach.errorText, !error.isEmpty {
+                errorBanner(error)
+            }
+            if coach.keyRejected || showKeyEditor { keyRepairPanel }
+            if showFollowUpChips {
+                followUpChips
+            } else if !emptySuggestionsInCard {
+                suggestionChips
+            }
+            composer
+        }
+        .padding(.horizontal, NoopMetrics.screenHPadding)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .frame(maxWidth: 700)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .top) {
+            ZStack(alignment: .top) {
+                StrandPalette.surfaceBase
+                liquidScaffoldSky()
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    /// Title, the connection in small print under it, and the controls on the right, in one band.
+    private var chatHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Coach")
+                    .font(StrandFont.rounded(28))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                Text(verbatim: "\(coach.provider.displayName) · \(coach.model)")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if coach.sending {
+                StatePill("Thinking", tone: .accent, pulsing: true)
+            }
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(StrandFont.headline)
+                    .foregroundStyle(StrandPalette.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Coach settings"))
+            connectionMenu
+        }
+    }
+    #endif
+
+    private var scaffold: some View {
         ScreenScaffold(title: "Coach",
                        subtitle: Self.subtitleText,
                        // Liquid finish: the same full-bleed day-of-sky backdrop Today + the other liquid
@@ -111,6 +185,10 @@ struct CoachView: View {
                 setupCard
             }
         }
+    }
+
+    var body: some View {
+        screen
         // macOS only. On iOS these actions live in `connectionMenu` instead, because this bar is hidden for
         // a primary tab root and VISIBLE in the pillar sheet, so leaving them here would render nothing
         // on the Coach tab and a duplicate of the menu in the sheet. One control per platform, reachable
@@ -496,6 +574,46 @@ struct CoachView: View {
     }
     #endif
 
+    #if os(iOS)
+    /// iPhone (fork): the card takes every point the chat screen leaves it. A short conversation (or the
+    /// suggestion list, before one starts) sits at the bottom by the composer; a long one scrolls inside
+    /// the card, and the card does not bounce while everything fits.
+    private var transcript: some View {
+        StrandCard(padding: 14) {
+            GeometryReader { geo in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Group {
+                            if coach.messages.isEmpty {
+                                emptyTranscript
+                            } else {
+                                LazyVStack(alignment: .leading, spacing: 12) {
+                                    ForEach(coach.messages) { message in
+                                        bubble(message).id(message.id)
+                                    }
+                                    if coach.sending {
+                                        typingIndicator.id("typing")
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .bottomLeading)
+                    }
+                    // #697 parity on the horizontal axis (no sideways rubber-band on a vertical scroll),
+                    // and vertically too, so a conversation that fits does not drag. (#1532 follow-up)
+                    .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
+                    .scrollDismissesKeyboard(.interactively)
+                    .defaultScrollAnchor(.bottom)
+                    .onChangeCompat(of: coach.messages.count) { _ in scrollToEnd(proxy) }
+                    .onChangeCompat(of: coach.sending) { _ in scrollToEnd(proxy) }
+                    // The keyboard shrinks the card; keep the latest message in view.
+                    .onChangeCompat(of: geo.size.height) { _ in scrollToEnd(proxy) }
+                }
+            }
+        }
+    }
+    #else
     private var transcript: some View {
         StrandCard(padding: 16) {
             if coach.messages.isEmpty {
@@ -514,25 +632,9 @@ struct CoachView: View {
                             }
                         }
                         .padding(.vertical, 2)
-                        #if os(iOS)
-                        // Chat style: a short conversation sits at the bottom, by the composer.
-                        .frame(maxWidth: .infinity, minHeight: transcriptHeight - 32, alignment: .bottomLeading)
-                        #else
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        #endif
                     }
-                    // #697 parity: this screen builds its OWN ScrollView rather than going through
-                    // ScreenScaffold, so it never inherited the scaffold's horizontal-bounce suppression and
-                    // could still rubber-band left-right on a purely vertical scroll. Same modifier, same
-                    // guard. `.basedOnSize` permits horizontal bounce only when content genuinely overflows
-                    // the width, so nothing that is meant to scroll sideways is affected. (#1532 follow-up)
-                    #if os(iOS)
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .defaultScrollAnchor(.bottom)
-                    .frame(height: transcriptHeight - 32)
-                    #else
                     .frame(minHeight: 220, maxHeight: 460)
-                    #endif
                     .onChangeCompat(of: coach.messages.count) { _ in
                         scrollToEnd(proxy)
                     }
@@ -543,6 +645,7 @@ struct CoachView: View {
             }
         }
     }
+    #endif
 
     /// iPhone (fork): with no conversation yet, the suggestions sit in the card as a list instead of the
     /// chip row under it.
@@ -586,7 +689,7 @@ struct CoachView: View {
                 .accessibilityLabel("Suggested prompt: \(prompt)")
             }
         }
-        .frame(maxWidth: .infinity, minHeight: transcriptHeight - 32, alignment: .bottomLeading)
+        .frame(maxWidth: .infinity, alignment: .bottomLeading)
         #else
         VStack(alignment: .leading, spacing: 8) {
             Text("Ask your first question")
@@ -829,20 +932,8 @@ struct CoachView: View {
     /// The input bar, a frosted overlay surface holding the field + Send, so the composer reads as a
     /// distinct docked surface above the canvas rather than two floating controls.
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Ask Coach about your data…", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(StrandFont.body)
-                .foregroundStyle(StrandPalette.textPrimary)
-                .lineLimit(1...5)
-                .focused($composerFocused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
-                .onSubmit { send(draft) }
-                .accessibilityLabel("Question")
+        HStack(alignment: composerRowAlignment, spacing: 10) {
+            composerField
 
             // K4: on-device voice input (iOS only). macOS compiles this section out entirely.
             #if os(iOS)
@@ -877,6 +968,53 @@ struct CoachView: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .strokeBorder(StrandPalette.hairline, lineWidth: 1))
     }
+
+    #if os(iOS)
+    private var composerRowAlignment: VerticalAlignment { .center }
+
+    /// iPhone (fork): an ordinary one-line text box. The growing multi-line field (`axis: .vertical`)
+    /// sometimes drew its text invisibly, leaving only the cursor; a single-line field with its text,
+    /// placeholder and cursor colours all set explicitly has no such state. Return sends.
+    private var composerField: some View {
+        TextField(text: $draft,
+                  prompt: Text("Message Coach").foregroundColor(StrandPalette.textTertiary)) {
+            Text("Question")
+        }
+        .textFieldStyle(.plain)
+        .font(StrandFont.body)
+        .foregroundColor(StrandPalette.textPrimary)
+        .tint(StrandPalette.accent)
+        .submitLabel(.send)
+        .focused($composerFocused)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 38)
+        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
+        .contentShape(Rectangle())
+        .onTapGesture { composerFocused = true }
+        .onSubmit { send(draft) }
+        .accessibilityLabel("Question")
+    }
+    #else
+    private var composerRowAlignment: VerticalAlignment { .bottom }
+
+    private var composerField: some View {
+        TextField("Ask Coach about your data…", text: $draft, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(StrandFont.body)
+            .foregroundStyle(StrandPalette.textPrimary)
+            .lineLimit(1...5)
+            .focused($composerFocused)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
+            .onSubmit { send(draft) }
+            .accessibilityLabel("Question")
+    }
+    #endif
 
     // MARK: - K4: Voice input (iOS only)
 
