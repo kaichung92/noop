@@ -727,8 +727,14 @@ struct CoachView: View {
             // verbatim `Text` so typed `*`/`#` never turn into surprise formatting.
             // The reply sits on a frosted Charge-tinted surface, a card, not a flat box.
             // K8: context menu (long-press / right-click) with Copy, Share, and Save actions.
+            // Fork: proposed changes arrive as fenced blocks after the text. They are cut from what is
+            // shown and drawn as cards under the reply, once it has finished arriving.
+            let parts = CoachActionText.split(message.text)
+            let isLatest = message.id == coach.messages.last?.id
+            VStack(alignment: .leading, spacing: 8) {
+            if !parts.text.isEmpty {
             HStack {
-                Markdown(message.text)
+                Markdown(parts.text)
                     .markdownTheme(.strand)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -741,18 +747,18 @@ struct CoachView: View {
                         Button {
                             #if os(macOS)
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.text, forType: .string)
+                            NSPasteboard.general.setString(parts.text, forType: .string)
                             #else
-                            UIPasteboard.general.string = message.text
+                            UIPasteboard.general.string = parts.text
                             #endif
                         } label: {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
-                        ShareLink(item: message.text) {
+                        ShareLink(item: parts.text) {
                             Label("Share", systemImage: "square.and.arrow.up")
                         }
                         Button {
-                            saveAdvice(message.text)
+                            saveAdvice(parts.text)
                         } label: {
                             Label("Save to Journal", systemImage: "square.and.pencil")
                         }
@@ -760,7 +766,14 @@ struct CoachView: View {
                 Spacer(minLength: 48)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Coach said: \(message.text)")
+            .accessibilityLabel("Coach said: \(parts.text)")
+            }
+            if let card = CoachContextExtras.actionCard, !parts.blocks.isEmpty, !(isLatest && coach.sending) {
+                ForEach(Array(parts.blocks.enumerated()), id: \.offset) { i, json in
+                    card(CoachActionBlock(json: json, key: "\(message.id.uuidString)-\(i)", isLatest: isLatest))
+                }
+            }
+            }
         }
     }
 

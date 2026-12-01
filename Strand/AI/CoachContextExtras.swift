@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// Fork hook: an extra block an app layer adds to Coach's data context, after the metrics summary and
 /// workouts. Empty by default (macOS); the iOS Toolbox registers its body goal, weigh-ins, food log and
@@ -14,4 +15,41 @@ enum CoachContextExtras {
     static var suggestions: @MainActor () -> [String] = { [] }
     /// Extra follow-ups offered after a reply, after Coach's own (empty by default).
     static var followUps: @MainActor () -> [String] = { [] }
+    /// Extra instructions added to Coach's system prompt for chat replies, such as the format for
+    /// proposing a change (empty by default).
+    static var systemAddendum: @MainActor () -> String = { "" }
+    /// Draws the card for one proposed change in a reply. Nil when no app layer takes changes: the
+    /// blocks are then hidden from the reply and nothing is offered.
+    static var actionCard: (@MainActor (CoachActionBlock) -> AnyView)? = nil
+}
+
+/// One proposed change in a Coach reply: a fenced `noop-action` block holding a JSON object. Nothing is
+/// changed by the block itself; the app layer draws it as a card and acts only when the user taps it.
+struct CoachActionBlock {
+    let json: String
+    /// Stable for a given reply and position, so a card remembers whether it was applied.
+    let key: String
+    /// True for the newest reply once it has finished arriving.
+    let isLatest: Bool
+}
+
+enum CoachActionText {
+    static let fence = "```noop-action"
+
+    /// Splits a reply into the text to show and its action blocks, in order. A block whose closing fence
+    /// has not arrived yet (the reply is still streaming) is hidden and not returned.
+    static func split(_ text: String) -> (text: String, blocks: [String]) {
+        guard text.contains(fence) else { return (text, []) }
+        var shown = "", blocks: [String] = []
+        var rest = Substring(text)
+        while let start = rest.range(of: fence) {
+            shown += rest[..<start.lowerBound]
+            let after = rest[start.upperBound...]
+            guard let end = after.range(of: "```") else { rest = ""; break }
+            blocks.append(after[..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines))
+            rest = after[end.upperBound...]
+        }
+        shown += rest
+        return (shown.trimmingCharacters(in: .whitespacesAndNewlines), blocks)
+    }
 }

@@ -7,12 +7,15 @@ import Foundation
 enum TBCoachHook {
     static func register() {
         CoachContextExtras.block = { block() }
-        // About 28 days of food and weigh-ins, three days of items, the gym log and best lifts.
-        CoachContextExtras.estimatedTokens = { 2_500 }
+        // About 28 days of food and weigh-ins, three days of items, usual foods, the exercise list, the gym
+        // log and best lifts.
+        CoachContextExtras.estimatedTokens = { 3_500 }
         CoachContextExtras.suggestions = { suggestions() }
         CoachContextExtras.followUps = {
-            ["What should I eat for the rest of today?", "How does this affect my body goal?", "Adjust today's workout"]
+            ["What should I eat next, from what I usually eat?", "How does this affect my body goal?",
+             "Adjust today's workout", "Build me a training plan"]
         }
+        TBCoachActions.register()
     }
 
     /// Questions built from the user's own numbers right now, most pressing first: what's left to eat
@@ -127,6 +130,7 @@ enum TBCoachHook {
                 + "noisy, so read it as a multi-week trend. A day with no food logged is missing data, not a fast.",
         ]
         lines += TBGoalReviewer.dataLines(data: data, plan: body.plan, today: data.todayKey())
+        lines += TBCoachActions.contextLines(today: data.todayKey())
         if let r = body.reviews.last {
             var s = "Latest weekly review (\(r.date)): \(r.verdictTitle). \(r.summary)"
             if !r.actions.isEmpty { s += " Actions: " + r.actions.joined(separator: " ") }

@@ -1063,10 +1063,12 @@ final class AICoachEngine: ObservableObject {
                                 messages: [(role: ChatMessage.Role, content: String)],
                                 inlineImage: String? = nil,
                                 onDelta: (String) -> Void) async throws {
+        // Fork: an app layer may add instructions for chat replies (Toolbox's change cards).
+        let addendum = CoachContextExtras.systemAddendum()
         try await provider.client.streamWithImage(
             key: key,
             model: model,
-            systemPrompt: systemPrompt,
+            systemPrompt: addendum.isEmpty ? systemPrompt : systemPrompt + "\n\n" + addendum,
             messages: messages,
             inlineImage: inlineImage,
             session: session,
