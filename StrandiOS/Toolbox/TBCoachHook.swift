@@ -9,6 +9,37 @@ enum TBCoachHook {
         CoachContextExtras.block = { block() }
         // About 28 days of food and weigh-ins, three days of items, the gym log and best lifts.
         CoachContextExtras.estimatedTokens = { 2_500 }
+        CoachContextExtras.suggestions = { suggestions() }
+        CoachContextExtras.followUps = {
+            ["What should I eat for the rest of today?", "How does this affect my body goal?", "Adjust today's workout"]
+        }
+    }
+
+    /// Questions about the user's own goal, food and training, ahead of Coach's own suggestions.
+    static func suggestions() -> [String] {
+        let body = TBBodyStore.shared, food = TBCalorieStore.shared, gym = TBGymStore.shared
+        let today = TBDay.todayKey()
+        var out: [String] = []
+        if let plan = body.plan {
+            out.append(plan.phase == .maintain ? "Am I holding my weight steady?" : "How's my \(plan.phase.title.lowercased()) going?")
+        }
+        if !(food.logs[today] ?? []).isEmpty {
+            out.append("What should I eat for the rest of today?")
+        } else {
+            out.append("What should I eat today to hit my targets?")
+        }
+        let trainedToday = (gym.workouts[TBGymStore.key(Date())] ?? []).contains(where: \.hasData)
+        if trainedToday {
+            out.append("How did today's workout go?")
+        } else if let plan = gym.activePlan, !plan.days.isEmpty {
+            out.append("Should I train \(plan.days[gym.nextPlanDay].name) today, or rest?")
+        } else {
+            out.append("What should I train today?")
+        }
+        out.append("Is my protein high enough for my goal?")
+        if body.entries.count >= 3 { out.append("Why is my weight moving the way it is?") }
+        if !gym.trainedExercises.isEmpty { out.append("Which lifts am I progressing on, and which are stuck?") }
+        return out
     }
 
     static func block() -> String? {

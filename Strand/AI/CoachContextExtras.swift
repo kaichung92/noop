@@ -10,4 +10,8 @@ enum CoachContextExtras {
     static var block: @MainActor () -> String? = { nil }
     /// Rough size of the block in tokens, for Coach's token estimate.
     static var estimatedTokens: @MainActor () -> Int = { 0 }
+    /// Extra suggested questions shown with Coach's own (empty by default).
+    static var suggestions: @MainActor () -> [String] = { [] }
+    /// Extra follow-ups offered after a reply, after Coach's own (empty by default).
+    static var followUps: @MainActor () -> [String] = { [] }
 }

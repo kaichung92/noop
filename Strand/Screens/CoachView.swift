@@ -55,11 +55,30 @@ struct CoachView: View {
     /// Contextual suggestion chips, derived from today's bands by `AICoachEngine.suggestions`
     /// (→ `CoachSuggestions`). Falls back to a stable generic set when there is no data. Recomputed
     /// on each body evaluation so a fresh sync immediately updates the chips.
-    private var suggestions: [String] { coach.suggestions }
+    private var suggestions: [String] {
+        var out = CoachContextExtras.suggestions() + coach.suggestions
+        var seen = Set<String>()
+        out = out.filter { seen.insert($0).inserted }
+        return out
+    }
+
+    /// Follow-ups after a reply: Coach's own, then any an app layer adds.
+    private var followUps: [String] { AICoachEngine.followUpSuggestions + CoachContextExtras.followUps() }
+
+    #if os(iOS)
+    /// iPhone (fork): no subtitle, so the conversation gets the room.
+    private static let subtitleText: LocalizedStringKey? = nil
+    /// iPhone (fork): the conversation fills the screen down to the suggestions and the composer, which
+    /// sit just above the tab bar.
+    private var transcriptHeight: CGFloat { max(320, UIScreen.main.bounds.height - 390) }
+    #else
+    private static let subtitleText: LocalizedStringKey? =
+        "Ask about your charge, effort, rest and workouts, grounded in your own numbers."
+    #endif
 
     var body: some View {
         ScreenScaffold(title: "Coach",
-                       subtitle: "Ask about your charge, effort, rest and workouts, grounded in your own numbers.",
+                       subtitle: Self.subtitleText,
                        // Liquid finish: the same full-bleed day-of-sky backdrop Today + the other liquid
                        // tabs carry, so Coach sits in one atmosphere. Static + non-interactive; the frosted
                        // message/setup cards below sit on the opaque canvas and stay legible.
@@ -76,7 +95,7 @@ struct CoachView: View {
                 // otherwise show the initial contextual chips.
                 if showFollowUpChips {
                     followUpChips
-                } else {
+                } else if !emptySuggestionsInCard {
                     suggestionChips
                 }
                 composer
@@ -85,7 +104,9 @@ struct CoachView: View {
                    let tokens = coach.estimatedTokens(forDraft: draft) {
                     tokenEstimateBar(tokens)
                 }
+                #if os(macOS)
                 privacyFootnote
+                #endif
             } else {
                 setupCard
             }
@@ -493,7 +514,12 @@ struct CoachView: View {
                             }
                         }
                         .padding(.vertical, 2)
+                        #if os(iOS)
+                        // Chat style: a short conversation sits at the bottom, by the composer.
+                        .frame(maxWidth: .infinity, minHeight: transcriptHeight - 32, alignment: .bottomLeading)
+                        #else
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        #endif
                     }
                     // #697 parity: this screen builds its OWN ScrollView rather than going through
                     // ScreenScaffold, so it never inherited the scaffold's horizontal-bounce suppression and
@@ -502,8 +528,11 @@ struct CoachView: View {
                     // the width, so nothing that is meant to scroll sideways is affected. (#1532 follow-up)
                     #if os(iOS)
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    #endif
+                    .defaultScrollAnchor(.bottom)
+                    .frame(height: transcriptHeight - 32)
+                    #else
                     .frame(minHeight: 220, maxHeight: 460)
+                    #endif
                     .onChangeCompat(of: coach.messages.count) { _ in
                         scrollToEnd(proxy)
                     }
@@ -515,7 +544,50 @@ struct CoachView: View {
         }
     }
 
+    /// iPhone (fork): with no conversation yet, the suggestions sit in the card as a list instead of the
+    /// chip row under it.
+    private var emptySuggestionsInCard: Bool {
+        #if os(iOS)
+        return coach.messages.isEmpty
+        #else
+        return false
+        #endif
+    }
+
+    @ViewBuilder
     private var emptyTranscript: some View {
+        #if os(iOS)
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 0)
+            Text("Ask Coach")
+                .font(StrandFont.headline)
+                .foregroundStyle(StrandPalette.textPrimary)
+                .padding(.bottom, 8)
+            ForEach(Array(suggestions.prefix(8).enumerated()), id: \.element) { i, prompt in
+                if i > 0 { Divider().overlay(StrandPalette.hairline) }
+                Button {
+                    send(prompt)
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(prompt)
+                            .font(StrandFont.subhead)
+                            .foregroundStyle(StrandPalette.textPrimary)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 8)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(StrandPalette.accent)
+                    }
+                    .padding(.vertical, 11)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(LiquidPressStyle())
+                .disabled(coach.sending)
+                .accessibilityLabel("Suggested prompt: \(prompt)")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: transcriptHeight - 32, alignment: .bottomLeading)
+        #else
         VStack(alignment: .leading, spacing: 8) {
             Text("Ask your first question")
                 .font(StrandFont.headline)
@@ -526,6 +598,7 @@ struct CoachView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
+        #endif
     }
 
     @ViewBuilder
@@ -713,7 +786,7 @@ struct CoachView: View {
     private var followUpChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(AICoachEngine.followUpSuggestions, id: \.self) { prompt in
+                ForEach(followUps, id: \.self) { prompt in
                     Button {
                         send(prompt)
                     } label: {
