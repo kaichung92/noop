@@ -35,7 +35,13 @@ struct CoachView: View {
     @State private var customModel: Bool = false
     /// The id typed in the "Custom…" field.
     @State private var customModelDraft: String = ""
+    #if os(iOS)
+    /// iPhone (fork): the message box is a UIKit text view, which SwiftUI focus can't drive, so focus is
+    /// plain state the text view follows and reports back to.
+    @State private var composerFocused = false
+    #else
     @FocusState private var composerFocused: Bool
+    #endif
 
     /// K2: confirmation gate for the destructive "Clear conversation" toolbar action.
     @State private var showClearConfirm = false
@@ -1016,31 +1022,29 @@ struct CoachView: View {
     }
 
     #if os(iOS)
-    private var composerRowAlignment: VerticalAlignment { .center }
+    private var composerRowAlignment: VerticalAlignment { .bottom }
 
-    /// iPhone (fork): an ordinary one-line text box. The growing multi-line field (`axis: .vertical`)
-    /// sometimes drew its text invisibly, leaving only the cursor; a single-line field with its text,
-    /// placeholder and cursor colours all set explicitly has no such state. Return sends.
+    /// iPhone (fork): the message box grows from one line to five as you type, then scrolls inside, so
+    /// long text stays readable. A UIKit text view, because SwiftUI's growing field (`axis: .vertical`)
+    /// sometimes drew its text invisibly, leaving only the cursor. Return starts a new line; the arrow
+    /// sends.
     private var composerField: some View {
-        TextField(text: $draft,
-                  prompt: Text("Message Coach").foregroundColor(StrandPalette.textTertiary)) {
-            Text("Question")
-        }
-        .textFieldStyle(.plain)
-        .font(StrandFont.body)
-        .foregroundColor(StrandPalette.textPrimary)
-        .tint(StrandPalette.accent)
-        .submitLabel(.send)
-        .focused($composerFocused)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: 38)
-        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
-        .contentShape(Rectangle())
-        .onTapGesture { composerFocused = true }
-        .onSubmit { send(draft) }
-        .accessibilityLabel("Question")
+        CoachComposerTextView(text: $draft, focused: $composerFocused)
+            .overlay(alignment: .topLeading) {
+                if draft.isEmpty {
+                    Text("Message Coach")
+                        .font(StrandFont.body)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .padding(.horizontal, CoachComposerTextView.inset.left)
+                        .padding(.top, CoachComposerTextView.inset.top)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
+            .accessibilityLabel("Question")
     }
     #else
     private var composerRowAlignment: VerticalAlignment { .bottom }
@@ -1214,3 +1218,76 @@ struct CoachView: View {
         }
     }
 }
+
+#if os(iOS)
+/// iPhone (fork): Coach's message box. Grows with its text up to five lines, then scrolls inside. Its
+/// text, cursor and font are set on the UIKit view directly, so it can't end up drawing invisible text.
+private struct CoachComposerTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+
+    static let inset = UIEdgeInsets(top: 9, left: 12, bottom: 9, right: 12)
+    static let maxLines: CGFloat = 5
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        view.font = body.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: 0) } ?? body
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = UIColor(StrandPalette.textPrimary)
+        view.tintColor = UIColor(StrandPalette.accent)
+        view.textContainerInset = Self.inset
+        view.textContainer.lineFragmentPadding = 0
+        view.isScrollEnabled = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if view.text != text { view.text = text }
+        if focused, !view.isFirstResponder {
+            DispatchQueue.main.async { view.becomeFirstResponder() }
+        } else if !focused, view.isFirstResponder {
+            DispatchQueue.main.async { view.resignFirstResponder() }
+        }
+    }
+
+    /// As tall as the text, up to `maxLines`; past that the view scrolls.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? 240
+        let fit = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let limit = (view.font?.lineHeight ?? 20) * Self.maxLines + Self.inset.top + Self.inset.bottom
+        let scrolls = fit > limit
+        if view.isScrollEnabled != scrolls {
+            DispatchQueue.main.async {
+                view.isScrollEnabled = scrolls
+                if scrolls { view.scrollRangeToVisible(view.selectedRange) }
+            }
+        }
+        return CGSize(width: width, height: min(fit, limit))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: CoachComposerTextView
+        init(_ parent: CoachComposerTextView) { self.parent = parent }
+
+        func textViewDidChange(_ view: UITextView) {
+            parent.text = view.text
+            if view.isScrollEnabled { view.scrollRangeToVisible(view.selectedRange) }
+        }
+
+        func textViewDidBeginEditing(_ view: UITextView) {
+            if !parent.focused { parent.focused = true }
+        }
+
+        func textViewDidEndEditing(_ view: UITextView) {
+            if parent.focused { parent.focused = false }
+        }
+    }
+}
+#endif
