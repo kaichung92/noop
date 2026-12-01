@@ -48,6 +48,12 @@ enum TBCoachActions {
     give "minutes" instead of "sets". Use names from the user's exercise list where one fits.
     - set_weekly_target: {"sessions": number} gym sessions a week to aim for.
     - add_exercises: {"exercises": [{"name": text, "sets": number}]} adds to today's workout.
+    - add_to_library: {"exercises": [{"name": text, "muscle": "Chest" | "Back" | "Legs" | "Shoulders" | \
+    "Arms" | "Core" | "Other", "rep_low": number, "rep_high": number, "increment": kg}]} adds new \
+    exercises to the user's exercise list, with the rep range they progress in and the weight step. \
+    For a cardio exercise give {"name": text, "cardio": ["km", "speed", "incline", "level", "steps"]} \
+    with the details it records (any of those, or an empty list for time only). Only add exercises \
+    that are not already in the list.
 
     When you propose a change, keep the text short: the card shows the details. Do not repeat the JSON \
     or mention the block in your text.
@@ -137,7 +143,25 @@ struct TBCoachAction: Decodable {
         var name: String
         var sets: Int?
         var minutes: Int?
+        /// For add_to_library.
+        var muscle: String?
+        var repLow: Int?
+        var repHigh: Int?
+        var increment: Double?
+        var cardio: [String]?
         var target: Int { sets ?? minutes ?? 3 }
+
+        /// The exercise this describes, for the library.
+        var definition: TBExerciseDef {
+            if let fields = cardio {
+                return TBExerciseDef(name: name.trimmingCharacters(in: .whitespaces), muscle: "Cardio", repLow: 0,
+                                     repHigh: 0, increment: 0, cardio: fields.compactMap { TBCardioField(rawValue: $0.lowercased()) })
+            }
+            let group = TBGymStore.muscles.first { $0.caseInsensitiveCompare(muscle ?? "") == .orderedSame } ?? "Other"
+            let low = repLow ?? 8
+            return TBExerciseDef(name: name.trimmingCharacters(in: .whitespaces), muscle: group == "Cardio" ? "Other" : group,
+                                 repLow: low, repHigh: max(low, repHigh ?? low + 4), increment: increment ?? 2.5)
+        }
     }
 
     /// Nil when the JSON can't be read or the change is out of range.
@@ -160,7 +184,9 @@ struct TBCoachAction: Decodable {
         if items != nil { return "log_food" }
         if days != nil { return "save_plan" }
         if sessions != nil { return "set_weekly_target" }
-        if exercises != nil { return "add_exercises" }
+        if let list = exercises {
+            return list.contains { $0.muscle != nil || $0.cardio != nil || $0.repLow != nil } ? "add_to_library" : "add_exercises"
+        }
         if weight != nil && date != nil { return "log_weight" }
         return nil
     }
@@ -180,6 +206,12 @@ struct TBCoachAction: Decodable {
             return title?.isEmpty == false && days?.isEmpty == false && days!.allSatisfy { !$0.exercises.isEmpty }
         case "set_weekly_target": return sessions.map { (1...14).contains($0) } == true
         case "add_exercises": return exercises?.isEmpty == false
+        case "add_to_library":
+            return exercises?.isEmpty == false && exercises!.allSatisfy { e in
+                !e.name.trimmingCharacters(in: .whitespaces).isEmpty
+                    && e.repLow.map { (1...50).contains($0) } != false && e.repHigh.map { (1...50).contains($0) } != false
+                    && e.increment.map { (0...50).contains($0) } != false
+            }
         default: return false
         }
     }
@@ -191,8 +223,9 @@ struct TBCoachAction: Decodable {
 
     // ── Preview ──
 
+    /// `applied`: the change has been made, so the card shows the result rather than comparing with now.
     @MainActor
-    func preview() -> TBActionPreview {
+    func preview(applied: Bool = false) -> TBActionPreview {
         let body = TBBodyStore.shared, food = TBCalorieStore.shared, gym = TBGymStore.shared
         switch kind {
         case "set_deficit":
@@ -253,6 +286,20 @@ struct TBCoachAction: Decodable {
         case "add_exercises":
             var p = TBActionPreview(title: "Add to today's workout", applyLabel: "Add")
             for e in exercises ?? [] { p.rows.append(.init(gym.resolvedName(e.name), to: Self.amount(e, gym: gym))) }
+            return p
+        case "add_to_library":
+            var p = TBActionPreview(title: "Add to exercise library", applyLabel: "Add")
+            for e in exercises ?? [] {
+                let d = e.definition
+                if gym.inLibrary(d.name) && !applied {
+                    p.rows.append(.init(d.name, to: "Already in library"))
+                } else if let fields = d.cardio {
+                    let details = fields.map { $0.title.lowercased() }
+                    p.rows.append(.init(d.name, to: (["Cardio", "time"] + details).joined(separator: " · ")))
+                } else {
+                    p.rows.append(.init(d.name, to: "\(d.muscle) · \(d.repLow)–\(d.repHigh) reps · +\(tbFmt1(d.increment)) kg"))
+                }
+            }
             return p
         default:
             return TBActionPreview(title: "Change")
@@ -364,6 +411,15 @@ struct TBCoachAction: Decodable {
                 added.append(name)
             }
             return { for name in added { gym.remove(name, on: day) } }
+        case "add_to_library":
+            var added: [String] = []
+            for e in exercises ?? [] {
+                let d = e.definition
+                guard !gym.inLibrary(d.name), !added.contains(d.name) else { continue }
+                gym.addExercise(d)
+                added.append(d.name)
+            }
+            return { for name in added { gym.deleteExercise(name) } }
         default:
             return {}
         }
@@ -371,6 +427,11 @@ struct TBCoachAction: Decodable {
 }
 
 extension TBGymStore {
+    /// True when the exercise list already has `name` (case-insensitive).
+    func inLibrary(_ name: String) -> Bool {
+        allExercises.contains { $0.name.caseInsensitiveCompare(name.trimmingCharacters(in: .whitespaces)) == .orderedSame }
+    }
+
     /// The exercise list's own spelling of `name` when it has one (case-insensitive), else `name`.
     func resolvedName(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
@@ -482,8 +543,8 @@ struct TBCoachActionCard: View {
     }
 
     private func card(_ action: TBCoachAction) -> some View {
-        let p = action.preview()
         let status = state.status[block.key]
+        let p = action.preview(applied: status == .applied)
         return VStack(alignment: .leading, spacing: 8) {
             tbCaps(p.title, .tbGold)
             if let h = p.headline {
