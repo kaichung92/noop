@@ -614,9 +614,10 @@ struct CoachView: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .bottomLeading)
                     }
-                    // #697 parity on the horizontal axis (no sideways rubber-band on a vertical scroll),
-                    // and vertically too, so a conversation that fits does not drag. (#1532 follow-up)
-                    .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
+                    // #697 parity: no sideways rubber-band on a vertical scroll. (#1532 follow-up) The
+                    // vertical axis always bounces, so a swipe down closes the keyboard even when the
+                    // whole conversation fits.
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                     .scrollDismissesKeyboard(.interactively)
                     .defaultScrollAnchor(.bottom)
                     .onChangeCompat(of: coach.messages.count) { _ in scrollToEnd(proxy) }
@@ -626,6 +627,8 @@ struct CoachView: View {
                 }
             }
         }
+        // A tap anywhere in the conversation closes the keyboard. Simultaneous, so buttons in it still work.
+        .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
     }
     #else
     private var transcript: some View {
@@ -960,6 +963,22 @@ struct CoachView: View {
     /// distinct docked surface above the canvas rather than two floating controls.
     private var composer: some View {
         HStack(alignment: composerRowAlignment, spacing: 10) {
+            #if os(iOS)
+            if composerFocused {
+                // iPhone (fork): while typing, a button right by the field puts the keyboard away.
+                Button {
+                    composerFocused = false
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(StrandPalette.textSecondary)
+                        .frame(width: 36, height: 38)
+                        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hide keyboard")
+            }
+            #endif
             composerField
 
             // K4: on-device voice input (iOS only). macOS compiles this section out entirely.
