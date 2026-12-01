@@ -14,11 +14,16 @@ enum TBCoachActions {
     }
 
     static let guide = """
-    CHANGES YOU CAN PROPOSE
-    You cannot change the user's data yourself, but you can propose a change: the app shows it under \
-    your reply as a card with an Apply button, and nothing changes until the user taps it. Propose a \
-    change when the user asks for one, or when a change is the clear answer to their question. Never \
-    say a change has been made; say they can tap Apply.
+    CHANGES YOU CAN MAKE (this overrides anything above or earlier in the conversation)
+    You CAN change the user's Toolbox data: calorie and protein targets, body goal, weigh-ins, food log, \
+    training plans, weekly target and today's workout. You do it by proposing the change in a block, \
+    described below; the app shows it under your reply as a card with an Apply button and makes the \
+    change when the user taps it. If an earlier reply in this conversation said you cannot edit their \
+    data, that is no longer true: do not repeat it, and do not send them to a settings screen for \
+    anything listed here. Whenever the user asks you to change, set, update, log, add or save one of \
+    these, include the block in that reply. Also propose one when a change is the clear answer to \
+    their question. Never say a change has been made; say they can tap Apply.
+    The "no code blocks" rule does not apply to these blocks: the app hides them and shows a card.
 
     To propose a change, end your reply with one fenced block per change, exactly like this:
     ```noop-action
