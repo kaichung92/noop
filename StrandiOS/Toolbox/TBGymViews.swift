@@ -12,6 +12,8 @@ private func tbParseNumber(_ s: String) -> Double? {
 struct TBPillButtonStyle: ButtonStyle {
     var prominent = false
     var compact = false
+    /// The fill when prominent (red for a delete).
+    var fill: Color = .tbGold
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -19,7 +21,7 @@ struct TBPillButtonStyle: ButtonStyle {
             .foregroundStyle(prominent ? Color.tbOnGold : Color.tbText)
             .padding(.horizontal, compact ? 12 : 16)
             .padding(.vertical, compact ? 7 : 11)
-            .background(Capsule().fill(prominent ? Color.tbGold : Color.tbCardAlt))
+            .background(Capsule().fill(prominent ? fill : Color.tbCardAlt))
             .overlay(Capsule().strokeBorder(prominent ? Color.clear : Color.tbStroke, lineWidth: 0.5))
             .opacity(configuration.isPressed ? 0.85 : 1)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)

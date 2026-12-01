@@ -7,9 +7,9 @@ import Foundation
 enum TBCoachHook {
     static func register() {
         CoachContextExtras.block = { block() }
-        // About 28 days of food and weigh-ins, three days of items, usual foods, the exercise list, the gym
-        // log and best lifts.
-        CoachContextExtras.estimatedTokens = { 3_500 }
+        // About 28 days of food and weigh-ins, three days of items, usual foods, My Foods,
+        // recent workouts set by set, plans, the exercise library, the rest timer and best lifts.
+        CoachContextExtras.estimatedTokens = { 5_000 }
         CoachContextExtras.suggestions = { suggestions() }
         TBCoachActions.register()
     }
