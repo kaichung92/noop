@@ -1038,12 +1038,7 @@ struct TBCardioSheet: View {
     }
 
     private func row(_ title: String, _ value: Binding<String>, _ unit: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            TextField("—", text: value).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-            Text(unit).foregroundColor(.tbMuted).frame(width: 40, alignment: .leading)
-        }
+        TBFieldRow(title: title, text: value, unit: unit)
     }
 }
 
@@ -1184,12 +1179,7 @@ struct TBExerciseFormView: View {
                     Section("Progression") {
                         Stepper("Lowest reps: \(repLow)", value: $repLow, in: 1...50)
                         Stepper("Highest reps: \(repHigh)", value: $repHigh, in: 1...50)
-                        HStack {
-                            Text("Add when progressing")
-                            Spacer()
-                            TextField("2.5", text: $increment).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 70)
-                            Text("kg").foregroundColor(.tbMuted)
-                        }
+                        TBFieldRow(title: "Add when progressing", text: $increment, unit: "kg", placeholder: "2.5")
                     }
                     .listRowBackground(Color.tbCard)
                 }

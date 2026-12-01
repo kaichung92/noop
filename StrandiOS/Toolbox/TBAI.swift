@@ -777,12 +777,7 @@ struct TBEstimateItemEditView: View {
     }
 
     private func row(_ title: String, _ value: Binding<String>, _ unit: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            TextField("—", text: value).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-            Text(unit).foregroundColor(.tbMuted).frame(width: 34, alignment: .leading)
-        }
+        TBFieldRow(title: title, text: value, unit: unit)
     }
 
     private func apply(_ s: Double) {

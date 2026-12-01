@@ -565,18 +565,8 @@ struct TBWeighInView: View {
             Form {
                 Section {
                     DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: .date)
-                    HStack {
-                        Text("Weight")
-                        Spacer()
-                        TextField("70.0", text: $weight).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-                        Text("kg").foregroundColor(.tbMuted)
-                    }
-                    HStack {
-                        Text("Body fat (optional)")
-                        Spacer()
-                        TextField("—", text: $fat).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-                        Text("%").foregroundColor(.tbMuted)
-                    }
+                    TBFieldRow(title: "Weight", text: $weight, unit: "kg", placeholder: "70.0", autofocus: existing == nil)
+                    TBFieldRow(title: "Body fat (optional)", text: $fat, unit: "%", placeholder: "—")
                 }
                 .listRowBackground(Color.tbCard)
                 if let error { Text(error).foregroundColor(.tbLossRed).listRowBackground(Color.clear) }
@@ -623,18 +613,8 @@ struct TBBodyGoalView: View {
         NavigationStack {
             Form {
                 Section {
-                    HStack {
-                        Text("Target weight")
-                        Spacer()
-                        TextField("—", text: $weight).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-                        Text("kg").foregroundColor(.tbMuted)
-                    }
-                    HStack {
-                        Text("Target body fat")
-                        Spacer()
-                        TextField("—", text: $fat).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-                        Text("%").foregroundColor(.tbMuted)
-                    }
+                    TBFieldRow(title: "Target weight", text: $weight, unit: "kg", placeholder: "—")
+                    TBFieldRow(title: "Target body fat", text: $fat, unit: "%", placeholder: "—")
                 }
                 .listRowBackground(Color.tbCard)
             }

@@ -9,14 +9,7 @@ private struct TBNumberRow: View {
     var title: String
     @Binding var value: String
     var unit: String
-    var body: some View {
-        HStack {
-            Text(title)
-            Spacer()
-            TextField("—", text: $value).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
-            Text(unit).foregroundColor(.tbMuted).frame(width: 34, alignment: .leading)
-        }
-    }
+    var body: some View { TBFieldRow(title: title, text: $value, unit: unit) }
 }
 
 /// Add a food, edit one of yours, or edit a built-in food (saved as your version, replacing it in the list).

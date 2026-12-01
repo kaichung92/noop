@@ -201,3 +201,46 @@ struct TBLabelPicker: View {
         .buttonStyle(.plain)
     }
 }
+
+/// A form row with a number field. The whole row focuses the field (not just the digits at the right),
+/// the field fills the space between the label and the unit, and a Done button above the number pad
+/// closes it.
+struct TBFieldRow: View {
+    let title: String
+    @Binding var text: String
+    var unit: String = ""
+    var placeholder: String = "—"
+    /// Focus this field when the form opens.
+    var autofocus: Bool = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundColor(.tbText).lineLimit(1).layoutPriority(1)
+            TextField(placeholder, text: $text)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .focused($focused)
+                .frame(maxWidth: .infinity)
+            if !unit.isEmpty {
+                Text(unit).foregroundColor(.tbMuted).frame(minWidth: 24, alignment: .leading)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
+        .toolbar {
+            if focused {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focused = false }
+                }
+            }
+        }
+        .task {
+            guard autofocus else { return }
+            try? await Task.sleep(for: .milliseconds(450))
+            focused = true
+        }
+    }
+}
