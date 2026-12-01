@@ -35,21 +35,40 @@ struct CoachActionBlock {
 
 enum CoachActionText {
     static let fence = "```noop-action"
+    /// Questions the reply suggests asking next: a JSON array of strings.
+    static let followUpFence = "```noop-followups"
 
-    /// Splits a reply into the text to show and its action blocks, in order. A block whose closing fence
-    /// has not arrived yet (the reply is still streaming) is hidden and not returned.
-    static func split(_ text: String) -> (text: String, blocks: [String]) {
-        guard text.contains(fence) else { return (text, []) }
-        var shown = "", blocks: [String] = []
+    /// Splits a reply into the text to show, its action blocks in order, and the follow-up questions it
+    /// suggests. A block whose closing fence has not arrived yet (the reply is still streaming) is
+    /// hidden and not returned.
+    static func split(_ text: String) -> (text: String, blocks: [String], followUps: [String]) {
+        guard text.contains(fence) || text.contains(followUpFence) else { return (text, [], []) }
+        var shown = "", blocks: [String] = [], followUps: [String] = []
         var rest = Substring(text)
-        while let start = rest.range(of: fence) {
+        while true {
+            let action = rest.range(of: fence), follow = rest.range(of: followUpFence)
+            guard let start = [action, follow].compactMap({ $0 }).min(by: { $0.lowerBound < $1.lowerBound }) else { break }
             shown += rest[..<start.lowerBound]
             let after = rest[start.upperBound...]
             guard let end = after.range(of: "```") else { rest = ""; break }
-            blocks.append(after[..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines))
+            let body = after[..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if start == follow { followUps += questions(body) } else { blocks.append(body) }
             rest = after[end.upperBound...]
         }
         shown += rest
-        return (shown.trimmingCharacters(in: .whitespacesAndNewlines), blocks)
+        return (shown.trimmingCharacters(in: .whitespacesAndNewlines), blocks, followUps)
+    }
+
+    /// The questions in a follow-up block: a JSON array of strings, or failing that one per line.
+    private static func questions(_ body: String) -> [String] {
+        let list: [String]
+        if let data = body.data(using: .utf8), let array = try? JSONDecoder().decode([String].self, from: data) {
+            list = array
+        } else {
+            list = body.split(separator: "\n").map {
+                $0.trimmingCharacters(in: CharacterSet(charactersIn: "-*•\"', ").union(.whitespaces))
+            }
+        }
+        return list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && $0.count <= 120 }
     }
 }

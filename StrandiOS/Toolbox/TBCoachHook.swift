@@ -11,10 +11,6 @@ enum TBCoachHook {
         // log and best lifts.
         CoachContextExtras.estimatedTokens = { 3_500 }
         CoachContextExtras.suggestions = { suggestions() }
-        CoachContextExtras.followUps = {
-            ["What should I eat next, from what I usually eat?", "How does this affect my body goal?",
-             "Adjust today's workout", "Build me a training plan"]
-        }
         TBCoachActions.register()
     }
 

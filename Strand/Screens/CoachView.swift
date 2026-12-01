@@ -62,8 +62,22 @@ struct CoachView: View {
         return out
     }
 
-    /// Follow-ups after a reply: Coach's own, then any an app layer adds.
-    private var followUps: [String] { AICoachEngine.followUpSuggestions + CoachContextExtras.followUps() }
+    /// Follow-ups after a reply. Fork: the questions the reply itself suggests come first. On iOS the
+    /// rest of the row is the same data-driven questions shown before a conversation, in place of the
+    /// fixed list; macOS, whose replies carry no suggestions, keeps the fixed list.
+    private var followUps: [String] {
+        var own: [String] = []
+        if let last = coach.messages.last, last.role == .assistant {
+            own = Array(CoachActionText.split(last.text).followUps.prefix(4))
+        }
+        #if os(iOS)
+        let rest = suggestions
+        #else
+        let rest = AICoachEngine.followUpSuggestions + CoachContextExtras.followUps()
+        #endif
+        var seen = Set<String>()
+        return (own + rest).filter { seen.insert($0.lowercased()).inserted }
+    }
 
     #if os(iOS)
     /// iPhone (fork): no subtitle, so the conversation gets the room.

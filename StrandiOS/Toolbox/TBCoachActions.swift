@@ -43,6 +43,14 @@ enum TBCoachActions {
 
     When you propose a change, keep the text short: the card shows the details. Do not repeat the JSON \
     or mention the block in your text.
+
+    FOLLOW-UP QUESTIONS
+    End every reply, after any change blocks, with three short questions the user is likely to ask \
+    next, written in their voice, specific to this reply and their numbers, each under ten words:
+    ```noop-followups
+    ["Swap the rice for something higher protein?", "Is 300 too aggressive for a recomp?", "What if I train twice tomorrow?"]
+    ```
+    The app shows them as tappable suggestions; do not mention them in your text.
     """
 
     /// Lines for Coach's data context: the foods eaten most over the last 30 days, with their usual
