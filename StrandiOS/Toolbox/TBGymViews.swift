@@ -225,8 +225,9 @@ struct TBGymView: View {
         }
         .onAppear {
             loadDay()
-            TBRestCoach.shared.attach()
+            TBRestCoach.shared.gymLogVisible(true)
         }
+        .onDisappear { TBRestCoach.shared.gymLogVisible(false) }
         .onChange(of: dayKey) { _, _ in loadDay() }
         .onChange(of: finished) { _, names in TBGymFinished.set(names, dayKey) }
     }

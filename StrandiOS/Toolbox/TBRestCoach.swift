@@ -191,10 +191,32 @@ final class TBRestCoach {
     @ObservationIgnored private var askedForNotifications = false
     private static let notificationID = "toolbox.rest.ready"
 
-    /// The strap's current heart rate (nil while it can't read one).
+    /// The strap's current heart rate: NOOP's smoothed value, else the raw one (nil while it can't read one).
     var heartRate: Int? {
-        guard let v = AppModel.shared?.live.heartRate, v > 30, v < 240 else { return nil }
+        guard let app = AppModel.shared, let v = app.bpm ?? app.live.heartRate, v > 30, v < 240 else { return nil }
         return v
+    }
+
+    // MARK: Live heart rate stream
+
+    /// NOOP streams live heart rate from the strap only while something asks for it (the Live tab, a
+    /// live workout). The gym log asks while it's on screen and for as long as today's gym session is
+    /// running, so the rest buzz keeps its heart rate with the phone locked. Balanced through NOOP's
+    /// ref-counted start/stop, so it never turns the stream off under another screen.
+    @ObservationIgnored private var holdingRealtime = false
+    @ObservationIgnored private var logVisible = false
+
+    func gymLogVisible(_ visible: Bool) {
+        logVisible = visible
+        attach()
+        syncRealtime()
+    }
+
+    private func syncRealtime(now: Date = Date()) {
+        let want = logVisible || TBSessionTimer.running(TBGymStore.key(now), now: now)
+        guard want != holdingRealtime, let app = AppModel.shared else { return }
+        if want { app.startRealtimeHR() } else { app.stopRealtimeHR() }
+        holdingRealtime = want
     }
 
     /// Starts listening to the strap's heart rate. Safe to call repeatedly.
@@ -289,6 +311,7 @@ final class TBRestCoach {
 
     private func tick() {
         let now = Date()
+        syncRealtime(now: now)
         record(now)
         guard var r = rest else { return }
         let elapsed = now.timeIntervalSince(r.start)
