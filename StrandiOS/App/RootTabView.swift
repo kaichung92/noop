@@ -174,8 +174,10 @@ struct RootTabView: View {
             // hierarchy's gestures, disable the added one" — exactly this requirement. `.none` disables
             // the subview hierarchy TOO, which on a pushed screen would take out scrolling, taps and the
             // interactive-pop itself: far worse than the bug being fixed.
-            .simultaneousGesture(tabSwipeGesture,
-                                 including: tabPaths[selectedTab].isEmpty ? .all : .subviews)
+            //
+            // Fork: tab-swipe is off everywhere (always `.subviews`), so a sideways scroll through a
+            // carousel such as Coach's suggestions never switches tab. Tabs change from the tab bar.
+            .simultaneousGesture(tabSwipeGesture, including: .subviews)
         .task {
             await repo.refresh()
             // Backup & Sync: on-launch catch-up (see RootView). Detached + utility priority so a
