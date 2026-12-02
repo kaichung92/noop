@@ -80,6 +80,21 @@ struct RootTabView: View {
     /// Native tab selection binding. SwiftUI sends taps on the already-selected item through the
     /// setter, which lets the system tab bar retain the app's refresh / pop-to-root / scroll-to-top
     /// convention without placing a custom hit-testing layer over the platform bar.
+    /// Toolbox (fork): a shortcut from the More tab's long-press menu. Lands on More with just that
+    /// screen pushed, so Back returns to the More list as if it had been opened from there.
+    private func openShortcut(_ shortcut: TBTabShortcut) {
+        let route: MoreDestination
+        switch shortcut {
+        case .food: route = .toolboxFood
+        case .gym: route = .toolboxGym
+        case .body: route = .toolboxBody
+        }
+        var path = NavigationPath()
+        path.append(route)
+        selectedTab = 4
+        tabPaths[4] = path
+    }
+
     private var nativeTabSelection: Binding<Int> {
         Binding(
             get: { selectedTab },
@@ -161,7 +176,9 @@ struct RootTabView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !keyboardUp && !TBTabBarVisibility.shared.hidden {
-                    TBTabBar(selected: selectedTab, coachEnabled: coachEnabled) { nativeTabSelection.wrappedValue = $0 }
+                    TBTabBar(selected: selectedTab, coachEnabled: coachEnabled,
+                             select: { nativeTabSelection.wrappedValue = $0 },
+                             open: openShortcut)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }

@@ -301,10 +301,35 @@ final class TBTabBarVisibility {
 /// circle beside it. The same on every iOS version, which the system bar is not: iOS 26 drew a separate
 /// tab as its own circle, iOS 27 puts it back in line. Taps go through the shell's selection, so a
 /// re-tap still pops to the root or scrolls to the top.
+/// Screens a long press on the More tab offers, so the ones used most are one hold away.
+enum TBTabShortcut: CaseIterable, Identifiable {
+    case food, gym, body
+
+    var id: Self { self }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .food: return "Calories & food"
+        case .gym: return "Gym tracker"
+        case .body: return "Weight & body fat"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .food: return "fork.knife"
+        case .gym: return "dumbbell"
+        case .body: return "scalemass"
+        }
+    }
+}
+
 struct TBTabBar: View {
     let selected: Int
     let coachEnabled: Bool
     let select: (Int) -> Void
+    /// A shortcut picked from the More tab's long-press menu.
+    var open: (TBTabShortcut) -> Void = { _ in }
 
     private struct Item: Identifiable {
         let tag: Int
@@ -325,23 +350,26 @@ struct TBTabBar: View {
             HStack(spacing: 2) {
                 ForEach(items) { item in
                     let on = selected == item.tag
-                    Button { select(item.tag) } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 19, weight: .semibold))
-                                .frame(height: 22)
-                            Text(item.title).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
+                    if item.tag == 4 {
+                        // More: a tap opens it, a hold lists the shortcuts.
+                        Menu {
+                            ForEach(TBTabShortcut.allCases) { s in
+                                Button { open(s) } label: { Label(s.title, systemImage: s.icon) }
+                            }
+                        } label: {
+                            label(item, on: on)
+                        } primaryAction: {
+                            select(item.tag)
                         }
-                        .foregroundStyle(on ? StrandPalette.accent : StrandPalette.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background {
-                            if on { Capsule().fill(StrandPalette.surfaceInset) }
-                        }
-                        .contentShape(Capsule())
+                        .menuOrder(.fixed)
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                        .accessibilityHint("Touch and hold for shortcuts")
+                    } else {
+                        Button { select(item.tag) } label: { label(item, on: on) }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(on ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             .padding(4)
@@ -364,6 +392,22 @@ struct TBTabBar: View {
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 2)
+    }
+
+    private func label(_ item: Item, on: Bool) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: item.icon)
+                .font(.system(size: 19, weight: .semibold))
+                .frame(height: 22)
+            Text(item.title).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
+        }
+        .foregroundStyle(on ? StrandPalette.accent : StrandPalette.textPrimary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 7)
+        .background {
+            if on { Capsule().fill(StrandPalette.surfaceInset) }
+        }
+        .contentShape(Capsule())
     }
 }
 
