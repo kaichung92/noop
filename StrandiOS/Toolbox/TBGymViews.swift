@@ -1227,56 +1227,6 @@ struct TBExerciseFormView: View {
     }
 }
 
-// MARK: - Plans
-
-struct TBPlansView: View {
-    @Environment(TBGymStore.self) private var gym
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(gym.allPlans) { plan in
-                    Section {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(plan.schedule) · \(plan.level)").font(.caption).foregroundColor(.tbMuted)
-                            if !plan.blurb.isEmpty { Text(plan.blurb).font(.subheadline) }
-                        }
-                        ForEach(plan.days, id: \.name) { d in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(d.name).font(.subheadline.weight(.semibold))
-                                Text(d.items.map { "\($0.name) \($0.target)" }.joined(separator: " · "))
-                                    .font(.caption).foregroundColor(.tbMuted)
-                            }
-                        }
-                        if gym.activePlanID == plan.id {
-                            Button("Stop following this plan", role: .destructive) { gym.startPlan(nil) }
-                        } else {
-                            Button { gym.startPlan(plan); dismiss() } label: {
-                                Label("Follow this plan", systemImage: "checkmark.circle").foregroundColor(.tbGold)
-                            }
-                        }
-                        if plan.id.hasPrefix("custom-") {
-                            Button("Delete plan", role: .destructive) { gym.deletePlan(plan.id) }
-                        }
-                    } header: {
-                        HStack {
-                            Text(plan.title)
-                            if gym.activePlanID == plan.id { Text("· active").foregroundColor(.tbGold) }
-                        }
-                    }
-                    .listRowBackground(Color.tbCard)
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(Color.tbBg)
-            .navigationTitle("Workout plans")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-        }
-    }
-}
-
 // MARK: - History
 
 struct TBGymHistoryView: View {

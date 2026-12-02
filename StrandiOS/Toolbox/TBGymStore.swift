@@ -218,6 +218,8 @@ struct TBWorkoutPlan: Codable, Hashable, Identifiable {
     var level: String
     var blurb: String
     var days: [TBPlanDay]
+    /// The shelf a built-in plan sits on (`TBWorkoutPlans.categories`); nil on the user's own plans.
+    var category: String? = nil
 }
 
 enum TBWorkoutPlans {
@@ -225,7 +227,10 @@ enum TBWorkoutPlans {
         TBPlanDay(name: name, items: items.map { TBPlanItem(name: $0.0, target: $0.1) })
     }
 
-    static let builtIn: [TBWorkoutPlan] = [
+    /// The template shelves on the Plans page, in order.
+    static let categories = ["Strength", "Muscle building", "Short sessions", "Home & dumbbells", "Cardio & conditioning"]
+
+    static let builtIn: [TBWorkoutPlan] = withCategories([
         TBWorkoutPlan(id: "full_body", title: "Full body A/B", schedule: "3 days a week, alternate A and B", level: "Beginner",
                       blurb: "Every muscle three times a week with a few big lifts. The best start if you're new or coming back.",
                       days: [
@@ -260,7 +265,72 @@ enum TBWorkoutPlans {
                         day("Lift B", ("Romanian deadlift", 3), ("Incline dumbbell press", 3), ("Seated cable row", 3), ("Lunge", 2), ("Incline walk (treadmill)", 20)),
                         day("Outdoor walk", ("Walk (outdoor)", 45)),
                       ]),
+        TBWorkoutPlan(id: "strength_5x5", title: "5×5 Strength", schedule: "3 days a week, alternate A and B", level: "Beginner",
+                      blurb: "Five heavy sets of five on the big lifts, adding weight each session. Simple and very effective for getting strong.",
+                      days: [
+                        day("Workout A", ("Squat", 5), ("Bench press", 5), ("Barbell row", 5)),
+                        day("Workout B", ("Squat", 5), ("Overhead press", 5), ("Deadlift", 1)),
+                      ]),
+        TBWorkoutPlan(id: "strength_4day", title: "Strength 4-day", schedule: "4 days a week", level: "Intermediate",
+                      blurb: "One main lift per day, heavy, with a little accessory work to keep the rest of you strong.",
+                      days: [
+                        day("Squat day", ("Squat", 5), ("Leg press", 3), ("Leg curl", 3), ("Cable crunch", 3)),
+                        day("Bench day", ("Bench press", 5), ("Incline dumbbell press", 3), ("Tricep pushdown", 3), ("Face pull", 3)),
+                        day("Deadlift day", ("Deadlift", 4), ("Romanian deadlift", 3), ("Barbell row", 3), ("Hip thrust", 3)),
+                        day("Press day", ("Overhead press", 5), ("Pull-up (added weight)", 4), ("Lateral raise", 3), ("Bicep curl", 3)),
+                      ]),
+        TBWorkoutPlan(id: "short_fullbody", title: "30-minute full body", schedule: "3 days a week", level: "Any level",
+                      blurb: "Four lifts, about half an hour. For busy weeks when something beats nothing.",
+                      days: [
+                        day("Session A", ("Squat", 3), ("Bench press", 3), ("Lat pulldown", 3), ("Cable crunch", 2)),
+                        day("Session B", ("Romanian deadlift", 3), ("Dumbbell shoulder press", 3), ("Seated cable row", 3), ("Calf raise", 2)),
+                      ]),
+        TBWorkoutPlan(id: "short_upperlower", title: "Express upper / lower", schedule: "2–4 days a week", level: "Intermediate",
+                      blurb: "Upper and lower days cut to the lifts that matter most, done in about 35 minutes.",
+                      days: [
+                        day("Upper", ("Bench press", 3), ("Barbell row", 3), ("Overhead press", 2), ("Lat pulldown", 2)),
+                        day("Lower", ("Squat", 3), ("Romanian deadlift", 3), ("Leg curl", 2), ("Calf raise", 2)),
+                      ]),
+        TBWorkoutPlan(id: "home_dumbbell", title: "Dumbbell full body", schedule: "3 days a week, alternate A and B", level: "Beginner",
+                      blurb: "Everything with a pair of dumbbells and your bodyweight, at home or in a hotel gym.",
+                      days: [
+                        day("Home A", ("Goblet squat", 3), ("Dumbbell bench press", 3), ("Dumbbell row", 3),
+                            ("Dumbbell shoulder press", 2), ("Hammer curl", 2)),
+                        day("Home B", ("Dumbbell Romanian deadlift", 3), ("Bulgarian split squat", 3), ("Push-up", 3),
+                            ("Lateral raise", 3), ("Overhead tricep extension", 2)),
+                      ]),
+        TBWorkoutPlan(id: "home_bodyweight", title: "Bodyweight basics", schedule: "3 days a week", level: "Any level",
+                      blurb: "No equipment at all. Push-ups, split squats and walks, done as a circuit.",
+                      days: [
+                        day("Circuit", ("Push-up", 4), ("Bulgarian split squat", 3), ("Lunge", 3), ("Walk (outdoor)", 20)),
+                      ]),
+        TBWorkoutPlan(id: "zone2", title: "Zone 2 base", schedule: "3 days a week", level: "Any level",
+                      blurb: "Easy, steady cardio you could hold a conversation through. Builds the engine and helps recovery.",
+                      days: [
+                        day("Bike", ("Stationary bike", 40)),
+                        day("Incline walk", ("Incline walk (treadmill)", 45)),
+                        day("Row", ("Rowing machine", 30)),
+                      ]),
+        TBWorkoutPlan(id: "run_3", title: "Run three times a week", schedule: "3 days a week", level: "Beginner",
+                      blurb: "An easy run, a shorter harder one, and a long slow one each week.",
+                      days: [
+                        day("Easy run", ("Run (outdoor)", 30)),
+                        day("Tempo run", ("Treadmill run", 25)),
+                        day("Long run", ("Run (outdoor)", 45)),
+                      ]),
+    ])
+
+    private static let shelf: [String: String] = [
+        "full_body": "Muscle building", "upper_lower": "Muscle building", "ppl": "Muscle building",
+        "fat_loss": "Cardio & conditioning", "strength_5x5": "Strength", "strength_4day": "Strength",
+        "short_fullbody": "Short sessions", "short_upperlower": "Short sessions",
+        "home_dumbbell": "Home & dumbbells", "home_bodyweight": "Home & dumbbells",
+        "zone2": "Cardio & conditioning", "run_3": "Cardio & conditioning",
     ]
+
+    private static func withCategories(_ plans: [TBWorkoutPlan]) -> [TBWorkoutPlan] {
+        plans.map { var p = $0; p.category = shelf[p.id]; return p }
+    }
 }
 
 // MARK: - Store
@@ -300,6 +370,12 @@ final class TBGymStore {
         .init(name: "Cable crunch", muscle: "Core", repLow: 10, repHigh: 15, increment: 2.5),
         .init(name: "Face pull", muscle: "Shoulders", repLow: 12, repHigh: 15, increment: 2.5),
         .init(name: "Hip thrust", muscle: "Legs", repLow: 8, repHigh: 12, increment: 5.0),
+        .init(name: "Goblet squat", muscle: "Legs", repLow: 8, repHigh: 12, increment: 2.0),
+        .init(name: "Bulgarian split squat", muscle: "Legs", repLow: 8, repHigh: 12, increment: 2.0),
+        .init(name: "Dumbbell Romanian deadlift", muscle: "Legs", repLow: 8, repHigh: 12, increment: 2.0),
+        .init(name: "Dumbbell bench press", muscle: "Chest", repLow: 8, repHigh: 12, increment: 2.0),
+        .init(name: "Dumbbell row", muscle: "Back", repLow: 8, repHigh: 12, increment: 2.0),
+        .init(name: "Push-up", muscle: "Chest", repLow: 8, repHigh: 20, increment: 0),
         cardio("Walk (outdoor)", .km, .steps),
         cardio("Incline walk (treadmill)", .incline, .speed, .km),
         cardio("Run (outdoor)", .km),
@@ -382,7 +458,11 @@ final class TBGymStore {
 
     // ── Exercises ──
 
-    var allExercises: [TBExerciseDef] { Self.defaults + customExercises }
+    /// Built-ins first, then your own. One of your own with a built-in's name stands in for it.
+    var allExercises: [TBExerciseDef] {
+        let own = Set(customExercises.map(\.name))
+        return Self.defaults.filter { !own.contains($0.name) } + customExercises
+    }
 
     func exercise(_ name: String) -> TBExerciseDef {
         allExercises.first { $0.name == name } ?? TBExerciseDef(name: name, muscle: "Other", repLow: 8, repHigh: 12, increment: 2.5, custom: true)
@@ -487,6 +567,39 @@ final class TBGymStore {
     var allPlans: [TBWorkoutPlan] { customPlans + TBWorkoutPlans.builtIn }
 
     var activePlan: TBWorkoutPlan? { allPlans.first { $0.id == activePlanID } }
+
+    /// Rough length of a plan day in minutes: about 2½ minutes a working set, plus the cardio minutes.
+    func minutes(_ day: TBPlanDay) -> Int {
+        let total = day.items.reduce(0.0) { sum, item in
+            sum + (exercise(item.name).isCardio ? Double(item.target) : Double(item.target) * 2.5)
+        }
+        return Int((total / 5).rounded() * 5)
+    }
+
+    /// A plan's typical session length in minutes, averaged over its days.
+    func minutes(_ plan: TBWorkoutPlan) -> Int {
+        guard !plan.days.isEmpty else { return 0 }
+        let avg = Double(plan.days.map(minutes).reduce(0, +)) / Double(plan.days.count)
+        return Int((avg / 5).rounded() * 5)
+    }
+
+    /// Replaces one of your own plans, or saves an edited built-in as your own copy (which takes over as
+    /// the active plan if the original was). Returns the saved plan's id.
+    @discardableResult
+    func savePlanEdit(_ plan: TBWorkoutPlan, editing original: TBWorkoutPlan?) -> String {
+        if let original, let i = customPlans.firstIndex(where: { $0.id == original.id }) {
+            customPlans[i] = plan
+            if activePlanID == plan.id, planLastDay >= plan.days.count { planLastDay = -1 }
+            return plan.id
+        }
+        var copy = plan
+        copy.id = "custom-\(UUID().uuidString)"
+        copy.category = nil
+        if original != nil, copy.level != "Coach" { copy.level = "Custom" }
+        customPlans.append(copy)
+        if let original, activePlanID == original.id { startPlan(copy) }
+        return copy.id
+    }
 
     /// Saves `items` as a one-day plan of your own and makes it the active plan.
     func savePlan(name: String, items: [TBPlanItem]) {
