@@ -29,8 +29,13 @@ struct TBFoodView: View {
     private var day: Date { pickedDay ?? TBDay.todayDate(repo) }
     private var dayKey: String { TBCalorieStore.dayFormat.string(from: day) }
     private var todayKey: String { TBDay.todayKey(repo) }
-    private var isShowingToday: Bool { dayKey >= todayKey }
+    private var isShowingToday: Bool { dayKey == todayKey }
+    /// A day still to come: only planning happens there.
+    private var isFuture: Bool { dayKey > todayKey }
     private var entries: [TBLogEntry] { store.entries(day) }
+    private var plannedItems: [TBLogEntry] { store.plannedEntries(day) }
+    /// Days can be planned up to two weeks ahead.
+    private static let planAhead = 14
     /// Changes whenever a figure the Calories widget shows could have changed.
     private var widgetKey: String {
         let todayLog = store.logs[todayKey] ?? []
@@ -43,6 +48,34 @@ struct TBFoodView: View {
             Section { summary }
                 .listRowBackground(Color.tbCard)
 
+            if !plannedItems.isEmpty || isFuture {
+                Section {
+                    if plannedItems.isEmpty {
+                        Text("Nothing planned yet. Add food with + to plan it.").foregroundColor(.tbMuted).font(.subheadline)
+                    }
+                    ForEach(TBMeal.allCases) { meal in
+                        let items = plannedItems.filter { $0.mealOrDefault == meal }
+                        if !items.isEmpty { plannedGroup(meal, items) }
+                    }
+                } header: {
+                    HStack {
+                        Text("Planned")
+                        Spacer()
+                        if !isFuture && !plannedItems.isEmpty {
+                            Button("Ate all") { for e in plannedItems { store.markEaten(e, on: day) } }
+                                .font(.caption).foregroundColor(.tbGold)
+                        }
+                    }
+                } footer: {
+                    if !plannedItems.isEmpty {
+                        Text(isFuture ? "Planned food doesn't count until you tick it off on the day."
+                                      : "Tick off what you ate; the rest doesn't count.")
+                    }
+                }
+                .listRowBackground(Color.tbCard)
+            }
+
+            if !isFuture {
             Section {
                 if entries.isEmpty {
                     Text("Nothing logged yet.").foregroundColor(.tbMuted).font(.subheadline)
@@ -59,6 +92,7 @@ struct TBFoodView: View {
                 }
             }
             .listRowBackground(Color.tbCard)
+            }
 
             TBEnergyHistory(data: data, deficit: deficit, selectedDay: dayKey) { pickedDay = $0 }
         }
@@ -117,6 +151,28 @@ struct TBFoodView: View {
         .sheet(item: $editing) { e in TBLogEditView(entry: e, day: day).environment(store) }
         .confirmationDialog("Clear this day's log?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { store.clear(day) }
+        }
+    }
+
+    // ── Planned ──
+
+    private func plannedGroup(_ meal: TBMeal, _ items: [TBLogEntry]) -> some View {
+        ForEach(items) { e in
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(meal.title) · \(e.name)").font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText)
+                    tbMacroText(e.amount, e.protein, e.carbs, e.fat, e.sugar).font(.caption).monospacedDigit()
+                }
+                Spacer()
+                Text(tbFmt0(e.kcal)).font(.subheadline).monospacedDigit().foregroundColor(.tbMuted)
+                if !isFuture {
+                    Button("Ate it") { store.markEaten(e, on: day) }
+                        .buttonStyle(TBPillButtonStyle(prominent: true, compact: true))
+                }
+            }
+            .swipeActions {
+                Button("Remove", role: .destructive) { store.removePlanned(e, on: day) }
+            }
         }
     }
 
@@ -242,27 +298,31 @@ struct TBFoodView: View {
 
     private var summary: some View {
         let energy = data.energy(on: day)
-        let kcal = entries.reduce(0) { $0 + $1.kcal }
-        let protein = entries.reduce(0) { $0 + ($1.protein ?? 0) }
-        let carbs = entries.reduce(0) { $0 + ($1.carbs ?? 0) }
-        let fat = entries.reduce(0) { $0 + ($1.fat ?? 0) }
-        let sugar = entries.reduce(0) { $0 + ($1.sugar ?? 0) }
+        // A day still to come shows what is planned, against a target built on your usual burn.
+        let shown = isFuture ? plannedItems : entries
+        let kcal = shown.reduce(0) { $0 + $1.kcal }
+        let protein = shown.reduce(0) { $0 + ($1.protein ?? 0) }
+        let carbs = shown.reduce(0) { $0 + ($1.carbs ?? 0) }
+        let fat = shown.reduce(0) { $0 + ($1.fat ?? 0) }
+        let sugar = shown.reduce(0) { $0 + ($1.sugar ?? 0) }
         let sugarOver = sugar > store.sugarLimit
         // The balance is exactly the two numbers shown: in minus NOOP's out (so far, for today).
-        let out: Double? = energy.source == .none ? nil : energy.outKcal
+        let out: Double? = isFuture || energy.source == .none ? nil : energy.outKcal
         let net = out.map { kcal - $0 }
         // What's left before the target; the weight-trend adjustment, when active, scales the burn.
         let cal = data.calibration()
         // With day types on, the day's own targets, built on the day's projected burn (today's is still
         // accumulating, so it uses your usual burn until it passes it).
         let planned = TBDayPlanner(data: data).day(dayKey)
-        let projected: Double? = energy.source == .none ? nil : data.targetBurn(energy, calibration: cal)
+        let projected: Double? = isFuture
+            ? TBEnergyMath.typical(data.days(8)).map { $0 * cal.factor }
+            : (energy.source == .none ? nil : data.targetBurn(energy, calibration: cal))
         let kcalTarget: Double? = planned.flatMap { p in p.isFast ? 0 : projected.flatMap { p.kcalTarget(burn: $0) } }
         let left: Double?
         if let planned {
             left = planned.isOpen ? nil : kcalTarget.map { $0 - kcal }
         } else {
-            left = out.map { $0 * cal.factor - deficit - kcal }
+            left = isFuture ? projected.map { $0 - deficit - kcal } : out.map { $0 * cal.factor - deficit - kcal }
         }
         let barTarget: Double = planned.map { p in -(projected.map { p.displayDeficit(burn: $0) } ?? (p.deficit ?? 0)) } ?? -deficit
         let proteinGoal = planned?.protein ?? store.proteinGoal
@@ -277,7 +337,7 @@ struct TBFoodView: View {
                 Text(dayTitle).font(.headline)
                 Spacer()
                 Button { shift(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(.bordered)
-                    .disabled(isShowingToday)
+                    .disabled(isAtPlanLimit)
             }
 
             if let planned {
@@ -297,7 +357,7 @@ struct TBFoodView: View {
 
             // Balance
             VStack(alignment: .leading, spacing: 4) {
-                Text("BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
+                Text(isFuture ? "PLANNED" : "BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
                 HStack(alignment: .firstTextBaseline) {
                     Text(net.map { "\(tbSigned($0)) kcal" } ?? "—")
                         .font(.system(size: 30, weight: .bold)).monospacedDigit()
@@ -309,7 +369,8 @@ struct TBFoodView: View {
                             .foregroundColor(left >= 0 ? .tbMuted : .tbLossRed)
                     }
                 }
-                Text("\(tbFmt0(kcal)) in · \(out.map(tbFmt0) ?? "—") out")
+                Text(isFuture ? "\(tbFmt0(kcal)) kcal planned" + (projected.map { " · usual burn \(tbFmt0($0))" } ?? "")
+                              : "\(tbFmt0(kcal)) in · \(out.map(tbFmt0) ?? "—") out")
                     .font(.footnote).monospacedDigit().foregroundColor(.tbMuted)
                 CaloriesBalanceBar(net: net, target: barTarget, height: 6)
                     .padding(.top, 6)
@@ -383,14 +444,24 @@ struct TBFoodView: View {
     private var dayTitle: String {
         let nice = day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
         if isShowingToday { return "Today · \(nice)" }
+        if isFuture {
+            if let t = Calendar.current.date(byAdding: .day, value: 1, to: TBDay.todayDate(repo)),
+               Calendar.current.isDate(day, inSameDayAs: t) { return "Tomorrow · \(nice)" }
+            return "\(nice) · plan"
+        }
         if let y = Calendar.current.date(byAdding: .day, value: -1, to: TBDay.todayDate(repo)),
            Calendar.current.isDate(day, inSameDayAs: y) { return "Yesterday · \(nice)" }
         return nice
     }
 
+    private var isAtPlanLimit: Bool {
+        guard let limit = Calendar.current.date(byAdding: .day, value: Self.planAhead, to: TBDay.todayDate(repo)) else { return true }
+        return dayKey >= TBCalorieStore.dayFormat.string(from: limit)
+    }
+
     private func shift(_ days: Int) {
         guard let next = Calendar.current.date(byAdding: .day, value: days, to: day) else { return }
         let key = TBCalorieStore.dayFormat.string(from: next)
-        pickedDay = key >= todayKey ? nil : next
+        pickedDay = key == todayKey ? nil : next
     }
 }

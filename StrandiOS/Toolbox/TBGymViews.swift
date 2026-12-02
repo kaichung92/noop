@@ -50,8 +50,8 @@ struct TBDayNav: View {
             Spacer()
             Button { shift(1) } label: { Image(systemName: "chevron.right") }
                 .buttonStyle(TBPillButtonStyle(compact: true))
-                .disabled(Calendar.current.isDateInToday(day))
-                .opacity(Calendar.current.isDateInToday(day) ? 0.4 : 1)
+                .disabled(atLimit)
+                .opacity(atLimit ? 0.4 : 1)
         }
     }
 
@@ -59,11 +59,17 @@ struct TBDayNav: View {
         let nice = day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
         if Calendar.current.isDateInToday(day) { return "Today · \(nice)" }
         if Calendar.current.isDateInYesterday(day) { return "Yesterday · \(nice)" }
-        return nice
+        if Calendar.current.isDateInTomorrow(day) { return "Tomorrow · \(nice) · plan" }
+        return day > Date() ? "\(nice) · plan" : nice
     }
 
+    /// Days can be planned up to two weeks ahead.
+    private static let planAhead = 14
+    private var limit: Date { Calendar.current.date(byAdding: .day, value: Self.planAhead, to: Date()) ?? Date() }
+    private var atLimit: Bool { Calendar.current.date(byAdding: .day, value: 1, to: day).map { $0 > limit } ?? true }
+
     private func shift(_ days: Int) {
-        guard let next = Calendar.current.date(byAdding: .day, value: days, to: day), next <= Date() else { return }
+        guard let next = Calendar.current.date(byAdding: .day, value: days, to: day), next <= limit else { return }
         day = next
     }
 }

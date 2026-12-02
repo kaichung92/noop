@@ -33,7 +33,13 @@ enum TBCoachActions {
     {"type": "set_protein", "grams": 160}
     ```
     Each block holds one valid JSON object with no comments. Dates are "yyyy-MM-dd"; wherever "date" \
-    is allowed it is optional and defaults to today. Name a logged item, plan or exercise exactly as \
+    is allowed it is optional and defaults to today.
+
+    Planning ahead: food logged for a later date (log_food with a future "date", or "planned": true for \
+    today) is PLANNED: it shows on that day and counts only once the user ticks it off as eaten. \
+    add_exercises with a future date plans that day's workout (which makes it a training day), and \
+    set_day_type works on future dates. Use these whenever the user wants to plan meals, workouts or \
+    days ahead, up to two weeks out. Sets, cardio and weigh-ins can't be logged for a future date. Name a logged item, plan or exercise exactly as \
     it appears in the data. The types:
 
     Targets
@@ -65,7 +71,7 @@ enum TBCoachActions {
     - apply_review: {} uses the latest weekly review's calorie and protein targets.
 
     Food
-    - log_food: {"date": d, "meal": "breakfast" | "lunch" | "dinner" | "snack", "items": [{"name": \
+    - log_food: {"date": d, "planned": false, "meal": "breakfast" | "lunch" | "dinner" | "snack", "items": [{"name": \
     text, "amount": text, "kcal": number, "protein": g, "carbs": g, "fat": g, "sugar": g}]}. When \
     suggesting food, prefer the user's usual foods and My Foods with their usual amounts and numbers, \
     and fit what is left of today's targets. Give one block per alternative so the user can pick one.
@@ -161,6 +167,24 @@ enum TBCoachActions {
             for f in mine {
                 lines.append("- \(f.name) (\(f.serving)): \(tbFmt0(f.kcal)) kcal, P \(tbFmt0(f.protein ?? 0)) "
                     + "C \(tbFmt0(f.carbs ?? 0)) F \(tbFmt0(f.fat ?? 0))\(f.overridesBuiltIn ? ", edited built-in" : "")")
+            }
+        }
+
+        // What is planned ahead, so Coach can build on it.
+        let ahead = food.planned.keys.filter { $0 >= today }.sorted()
+        if !ahead.isEmpty {
+            lines += ["", "Food planned (not eaten yet; counts once ticked off):"]
+            for k in ahead {
+                let list = food.planned[k] ?? []
+                lines.append("- \(k): " + list.map { "\($0.mealOrDefault.rawValue) \($0.name) \(tbFmt0($0.kcal)) kcal, P \(tbFmt0($0.protein ?? 0))" }
+                    .joined(separator: "; ") + " (total \(tbFmt0(list.reduce(0) { $0 + $1.kcal })) kcal)")
+            }
+        }
+        let plannedWorkouts = gym.workouts.keys.filter { $0 > today && !(gym.workouts[$0] ?? []).isEmpty }.sorted()
+        if !plannedWorkouts.isEmpty {
+            lines += ["", "Workouts planned:"]
+            for k in plannedWorkouts {
+                lines.append("- \(k): " + (gym.workouts[k] ?? []).map { "\($0.name)\($0.target.map { " \($0)" } ?? "")" }.joined(separator: ", "))
             }
         }
 
@@ -270,6 +294,8 @@ struct TBCoachAction: Decodable {
     var mode: Flex?
     var nudge: Bool?
     var notify: Bool?
+    /// log_food: plan it rather than log it as eaten.
+    var planned: Bool?
     // Day types
     var dayType: String?
     var from: String?
@@ -463,6 +489,13 @@ struct TBCoachAction: Decodable {
     @MainActor private var dayKey: String { date ?? TBDay.todayKey(AppModel.shared?.repo) }
     @MainActor private var day: Date { TBDay.date(dayKey) ?? TBDay.todayDate(AppModel.shared?.repo) }
     @MainActor private var isFuture: Bool { dayKey > TBDay.todayKey(AppModel.shared?.repo) }
+    /// More than two weeks ahead.
+    @MainActor private var tooFar: Bool {
+        guard let limit = Calendar.current.date(byAdding: .day, value: 14, to: TBDay.todayDate(AppModel.shared?.repo)) else { return false }
+        return (to ?? dayKey) > TBCalorieStore.dayFormat.string(from: limit)
+    }
+    /// log_food that plans rather than logs.
+    @MainActor private var plansFood: Bool { isFuture || planned == true }
 
     @MainActor private var dayLabel: String {
         dayKey == TBDay.todayKey(AppModel.shared?.repo) ? "Today" : tbShortDay(dayKey)
@@ -526,8 +559,11 @@ struct TBCoachAction: Decodable {
     func preview(applied: Bool = false) -> TBActionPreview {
         let body = TBBodyStore.shared, food = TBCalorieStore.shared, gym = TBGymStore.shared
         var p = TBActionPreview(title: "Change")
-        if isFuture && ["log_food", "log_weight", "log_sets", "log_cardio", "add_exercises"].contains(kind) {
-            p.blocked = "That date is in the future."
+        if isFuture && ["log_weight", "log_sets", "log_cardio"].contains(kind) {
+            p.blocked = "That date is in the future. It can be logged on the day."
+        }
+        if tooFar && ["log_food", "add_exercises", "set_day_type"].contains(kind) {
+            p.blocked = "Plans go up to two weeks ahead."
         }
         switch kind {
         case "set_deficit":
@@ -590,8 +626,8 @@ struct TBCoachAction: Decodable {
                 else if r.applied == true && !applied { p.blocked = "The latest review is already in use." }
             } else { p.blocked = "There's no weekly review yet." }
         case "log_food":
-            p.title = "Log to \(mealValue.title)" + (dayLabel == "Today" ? "" : " · \(dayLabel)")
-            p.applyLabel = (items?.count ?? 0) > 1 ? "Log all" : "Log it"
+            p.title = (plansFood ? "Plan for " : "Log to ") + mealValue.title + (dayLabel == "Today" ? "" : " · \(dayLabel)")
+            p.applyLabel = plansFood ? ((items?.count ?? 0) > 1 ? "Plan all" : "Plan it") : ((items?.count ?? 0) > 1 ? "Log all" : "Log it")
             for f in items ?? [] {
                 let label = f.amount.map { $0.isEmpty ? f.name : "\(f.name) (\($0))" } ?? f.name
                 p.rows.append(.init(label, to: Self.macros(kcal: f.kcal, protein: f.protein)))
@@ -647,8 +683,8 @@ struct TBCoachAction: Decodable {
                 p.rows.append(.init(f.name, to: f.overridesBuiltIn ? "Back to the built-in values" : Self.macros(kcal: f.kcal, protein: f.protein)))
             } else if !applied { p.blocked = "\"\(name ?? "")\" isn't one of your foods." }
         case "add_exercises":
-            p.title = "Add to workout" + (dayLabel == "Today" ? "" : " · \(dayLabel)")
-            p.applyLabel = "Add"
+            p.title = (isFuture ? "Plan workout" : "Add to workout") + (dayLabel == "Today" ? "" : " · \(dayLabel)")
+            p.applyLabel = isFuture ? "Plan it" : "Add"
             for e in exercises ?? [] { p.rows.append(.init(gym.resolvedName(e.name), to: Self.amount(e, gym: gym))) }
         case "log_sets":
             let name = gym.resolvedName(exercise ?? "")
@@ -963,8 +999,9 @@ struct TBCoachAction: Decodable {
         case "log_food":
             let undo = Self.foodSnapshot(dayKey)
             for f in items ?? [] {
-                food.add(TBLogEntry(name: f.name, amount: f.amount ?? "1 serving", kcal: f.kcal, protein: f.protein,
-                                    carbs: f.carbs, fat: f.fat, sugar: f.sugar, meal: mealValue), on: day)
+                let e = TBLogEntry(name: f.name, amount: f.amount ?? "1 serving", kcal: f.kcal, protein: f.protein,
+                                   carbs: f.carbs, fat: f.fat, sugar: f.sugar, meal: mealValue)
+                if plansFood { food.plan(e, on: day) } else { food.add(e, on: day) }
             }
             return undo
         case "update_food_entry":
@@ -1204,11 +1241,12 @@ struct TBCoachAction: Decodable {
         }
     }
 
-    /// One day's food log, put back as it was.
+    /// One day's food log and plan, put back as they were.
     @MainActor private static func foodSnapshot(_ key: String) -> () -> Void {
         let food = TBCalorieStore.shared
-        let was = food.logs[key]
+        let was = food.logs[key], plannedWas = food.planned[key]
         return {
+            food.planned[key] = plannedWas
             food.logs[key] = was
             TBNutritionSync.sync(day: key, entries: was ?? [])
         }

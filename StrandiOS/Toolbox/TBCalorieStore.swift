@@ -11,6 +11,9 @@ final class TBCalorieStore {
 
     var customFoods: [TBFood] = [] { didSet { save() } }
     var logs: [String: [TBLogEntry]] = [:] { didSet { save() } }
+    /// Food planned for a day but not eaten yet, by day. Kept apart from `logs` so nothing planned counts
+    /// toward a day's totals (or reaches NOOP) until it is ticked off as eaten.
+    var planned: [String: [TBLogEntry]] = [:] { didSet { save() } }
     var kcalGoal: Double = 2000 { didSet { save() } }
     var proteinGoal: Double = 160 { didSet { save() } }
     /// ~10% of 2,000 kcal, per HPB guidance on sugar.
@@ -24,6 +27,7 @@ final class TBCalorieStore {
         var kcalGoal: Double
         var proteinGoal: Double
         var sugarLimit: Double
+        var planned: [String: [TBLogEntry]]?
     }
 
     static var fileURL: URL {
@@ -44,12 +48,14 @@ final class TBCalorieStore {
         kcalGoal = s.kcalGoal
         proteinGoal = s.proteinGoal
         sugarLimit = s.sugarLimit
+        planned = s.planned ?? [:]
         loading = false
     }
 
     private func save() {
         guard !loading else { return }
-        let s = Snapshot(customFoods: customFoods, logs: logs, kcalGoal: kcalGoal, proteinGoal: proteinGoal, sugarLimit: sugarLimit)
+        let s = Snapshot(customFoods: customFoods, logs: logs, kcalGoal: kcalGoal, proteinGoal: proteinGoal, sugarLimit: sugarLimit,
+                         planned: planned.isEmpty ? nil : planned)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.fileURL, options: .atomic) }
     }
 
@@ -89,6 +95,8 @@ final class TBCalorieStore {
 
     func add(_ entry: TBLogEntry, on day: Date) {
         let key = Self.dayFormat.string(from: day)
+        // A day still to come can only be planned.
+        if key > Self.dayFormat.string(from: Date()) { plan(entry, on: day); return }
         var e = entry
         if e.meal == nil { e.meal = mealForNextAdd ?? TBMeal.forTime() }
         // Logged for the day in progress (which runs until about 04:00 the next morning): keep the time.
@@ -98,6 +106,32 @@ final class TBCalorieStore {
     }
 
     /// Replaces a logged item (matched by id) with its edited version.
+    // ── Planned ──
+
+    func plannedEntries(_ day: Date) -> [TBLogEntry] { planned[Self.dayFormat.string(from: day)] ?? [] }
+
+    func plan(_ entry: TBLogEntry, on day: Date) {
+        let key = Self.dayFormat.string(from: day)
+        var e = entry
+        if e.meal == nil { e.meal = mealForNextAdd ?? TBMeal.forTime() }
+        e.time = nil
+        planned[key, default: []].append(e)
+    }
+
+    /// Ticks a planned item off: it moves into the day's log and starts counting.
+    func markEaten(_ entry: TBLogEntry, on day: Date) {
+        removePlanned(entry, on: day)
+        var e = entry
+        e.time = nil
+        add(e, on: day)
+    }
+
+    func removePlanned(_ entry: TBLogEntry, on day: Date) {
+        let key = Self.dayFormat.string(from: day)
+        planned[key]?.removeAll { $0.id == entry.id }
+        if planned[key]?.isEmpty == true { planned[key] = nil }
+    }
+
     func update(_ entry: TBLogEntry, on day: Date) {
         let key = Self.dayFormat.string(from: day)
         guard let i = logs[key]?.firstIndex(where: { $0.id == entry.id }) else { return }

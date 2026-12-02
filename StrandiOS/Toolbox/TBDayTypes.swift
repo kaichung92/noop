@@ -226,6 +226,8 @@ final class TBDayTypeStore {
         if let t = assignments[key] { return (t, false) }
         let logs = TBGymStore.shared.workouts[key] ?? []
         if logs.contains(where: { !$0.sets.isEmpty || !$0.cardio.isEmpty }) { return (.training, true) }
+        // A workout planned for today or later makes it a training day.
+        if key >= today && !logs.isEmpty { return (.training, true) }
         if useEffort, let strain = AppModel.shared?.repo.days.first(where: { $0.day == key })?.strain {
             // WHOOP's 0–21 strain scale, or NOOP's 0–100 effort when that is what is stored.
             if strain > 21 ? strain >= 55 : strain >= 12 { return (.training, true) }
