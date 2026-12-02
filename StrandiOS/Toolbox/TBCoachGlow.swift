@@ -42,9 +42,10 @@ struct TBCoachGlowButton: View {
 
 /// Finds the tab bar's Coach circle and lays `TBCoachGlowButton` over it, inside it, so the glow follows
 /// the circle through the bar's own animations (shrinking on scroll included). Touches pass through to
-/// the native button. The circle is looked up by its accessibility label, then by a search-tab class
-/// name; when neither is found the native circle simply shows as it is. Checked once a second, since the
-/// bar can rebuild its buttons.
+/// the native button. iOS gives the circle no public handle, so it is found by where it is: the largest
+/// roughly square UIKit view at the bottom-right corner of the window (an accessibility label of
+/// "Coach" is tried first). When nothing matches the native circle shows as it is, and debug builds
+/// print what was there. Checked once a second, since the bar can rebuild its buttons.
 struct TBCoachGlowInstaller: UIViewRepresentable {
     var selected: Bool
     var enabled: Bool
@@ -76,6 +77,7 @@ struct TBCoachGlowInstaller: UIViewRepresentable {
         }
         private var host: UIHostingController<TBCoachGlowButton>?
         private var timer: Timer?
+        private var reported = false
 
         func start() {
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -93,8 +95,17 @@ struct TBCoachGlowInstaller: UIViewRepresentable {
                 host?.view.removeFromSuperview()
                 return
             }
-            guard let bar = Self.find(in: window, where: { $0 is UITabBar }),
-                  let target = Self.coachButton(in: bar) else { return }
+            // Already in place: keep it on top and skip the search.
+            if let placed = host?.view.superview, placed.window === window, Self.inCorner(placed, of: window) {
+                placed.bringSubviewToFront(host!.view)
+                return
+            }
+            guard let target = Self.coachButton(in: window, excluding: host?.view) else {
+                #if DEBUG
+                if !reported { reported = true; Self.report(window) }
+                #endif
+                return
+            }
             let host = self.host ?? {
                 let h = UIHostingController(rootView: TBCoachGlowButton(selected: selected))
                 h.view.backgroundColor = .clear
@@ -113,21 +124,45 @@ struct TBCoachGlowInstaller: UIViewRepresentable {
             target.bringSubviewToFront(host.view)
         }
 
-        /// The Coach circle: the view labelled "Coach", else one whose class name says search.
-        private static func coachButton(in bar: UIView) -> UIView? {
-            find(in: bar) { v in
-                v.bounds.width >= 30 && v.accessibilityLabel?.caseInsensitiveCompare("Coach") == .orderedSame
-            } ?? find(in: bar) { v in
-                v.bounds.width >= 30 && String(describing: type(of: v)).localizedCaseInsensitiveContains("search")
+        /// The Coach circle: a view labelled "Coach" in the bottom-right corner, else the largest UIKit
+        /// view there that is roughly square and circle-sized.
+        private static func coachButton(in window: UIWindow, excluding own: UIView?) -> UIView? {
+            var labelled: UIView?
+            var best: (view: UIView, size: CGFloat)?
+            walk(window) { v in
+                if let own, v === own || v.isDescendant(of: own) { return }
+                guard inCorner(v, of: window) else { return }
+                if labelled == nil, v.accessibilityLabel?.caseInsensitiveCompare("Coach") == .orderedSame { labelled = v }
+                let name = String(describing: type(of: v))
+                guard name.hasPrefix("_UI") || name.contains("TabBar") || name.contains("Search") || name.contains("Glass") else { return }
+                if best == nil || v.bounds.width > best!.size { best = (v, v.bounds.width) }
             }
+            return labelled ?? best?.view
         }
 
-        private static func find(in view: UIView, where match: (UIView) -> Bool) -> UIView? {
-            if match(view) { return view }
-            for sub in view.subviews {
-                if let hit = find(in: sub, where: match) { return hit }
-            }
-            return nil
+        /// Roughly square, 40–96 pt across, at the bottom-right of the window.
+        private static func inCorner(_ v: UIView, of window: UIWindow) -> Bool {
+            let f = v.convert(v.bounds, to: window), w = window.bounds
+            return abs(f.width - f.height) < 8 && (40...96).contains(f.width)
+                && f.maxY > w.maxY - 160 && f.maxX > w.maxX - 48 && !v.isHidden && v.alpha > 0.01
         }
+
+        private static func walk(_ view: UIView, _ visit: (UIView) -> Void) {
+            visit(view)
+            for sub in view.subviews { walk(sub, visit) }
+        }
+
+        #if DEBUG
+        /// What sits in the bottom-right corner, for when the circle can't be found.
+        private static func report(_ window: UIWindow) {
+            var lines: [String] = []
+            walk(window) { v in
+                let f = v.convert(v.bounds, to: window), w = window.bounds
+                guard f.maxY > w.maxY - 160, f.maxX > w.maxX - 120, f.width < 200, f.width > 20 else { return }
+                lines.append("\(type(of: v)) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))×\(Int(f.height)) label=\(v.accessibilityLabel ?? "-")")
+            }
+            print("[CoachGlow] circle not found. Bottom-right views:\n" + lines.joined(separator: "\n"))
+        }
+        #endif
     }
 }
