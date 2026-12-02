@@ -126,6 +126,31 @@ struct RootTabView: View {
         // The platform tab bar is intentionally left fully native. iOS 26 supplies Liquid Glass and
         // its dynamic interaction with scrolling content automatically; older supported releases use
         // the corresponding system material and safe-area behaviour from the same TabView.
+        Group {
+        if #available(iOS 18.0, *) {
+            // Fork: Coach sits apart from the other tabs in its own circle at the trailing end (iOS 26 draws
+            // a `.search`-role tab that way; earlier releases show it as the last tab). Coach has no
+            // `.searchable`, so the role changes only where the tab is drawn. Tags are unchanged.
+            TabView(selection: nativeTabSelection) {
+                Tab("Today", systemImage: "square.grid.2x2", value: 0) {
+                    tabStack(todayTabRoot, path: $tabPaths[0], scrollSignal: scrollTop[0])
+                }
+                Tab("Trends", systemImage: "chart.line.uptrend.xyaxis", value: 1) {
+                    tabStack(TrendsView(), path: $tabPaths[1], scrollSignal: scrollTop[1])
+                }
+                Tab("Sleep", systemImage: "bed.double", value: 2) {
+                    tabStack(SleepView(), path: $tabPaths[2], scrollSignal: scrollTop[2])
+                }
+                Tab("More", systemImage: "ellipsis", value: 4) {
+                    moreStack(path: $tabPaths[4], scrollSignal: scrollTop[4])
+                }
+                if coachEnabled {
+                    Tab("Coach", systemImage: "sparkles", value: 3, role: .search) {
+                        tabStack(CoachView(), path: $tabPaths[3], scrollSignal: scrollTop[3])
+                    }
+                }
+            }
+        } else {
         TabView(selection: nativeTabSelection) {
             tab(todayTabRoot, "Today", "square.grid.2x2", path: $tabPaths[0], scrollSignal: scrollTop[0]).tag(0)
             tab(TrendsView(), "Trends", "chart.line.uptrend.xyaxis", path: $tabPaths[1], scrollSignal: scrollTop[1]).tag(1)
@@ -140,6 +165,8 @@ struct RootTabView: View {
                 tab(CoachView(), "Coach", "sparkles", path: $tabPaths[3], scrollSignal: scrollTop[3]).tag(3)
             }
             moreTab(path: $tabPaths[4], scrollSignal: scrollTop[4]).tag(4)
+        }
+        }
         }
         .tint(StrandPalette.accent)
         // Switching Coach off while STANDING on it leaves `selectedTab` pointing at a tag no tab claims
@@ -440,6 +467,12 @@ struct RootTabView: View {
 
     private func tab<V: View>(_ view: V, _ title: LocalizedStringKey, _ icon: String,
                               path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
+        tabStack(view, path: path, scrollSignal: scrollSignal)
+            .tabItem { Label(title, systemImage: icon) }
+    }
+
+    /// One tab's root in its own navigation stack, without the tab item (the `Tab` API supplies it).
+    private func tabStack<V: View>(_ view: V, path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
         // Each primary tab gets its OWN NavigationStack so the in-content NavigationLinks (e.g. the Today
         // dashboard card rows) both navigate AND render opaque. An ORPHANED NavigationLink (no
         // NavigationStack ancestor) renders its whole label in a disabled/translucent state — that was
@@ -457,7 +490,6 @@ struct RootTabView: View {
         // Drive this tab's root scroll-to-top on an at-root re-tap (#198 follow-up); read by ScreenScaffold
         // / LiquidTodayView inside. Only THIS tab's token changes on its reselect, so the others don't scroll.
         .environment(\.scrollToTopSignal, scrollSignal)
-        .tabItem { Label(title, systemImage: icon) }
     }
 
     // The "More" tab is the app's catch-all index. It was a plain SwiftUI `List` with system large-title
@@ -466,6 +498,12 @@ struct RootTabView: View {
     // ScreenScaffold for the title1 "More" + subtitle, a `SectionHeader` overline per group, and the group's
     // rows in a single grouped NoopCard with hairline dividers — the same row idiom Settings/Health use.
     private func moreTab(path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
+        moreStack(path: path, scrollSignal: scrollSignal)
+            .tabItem { Label("More", systemImage: "ellipsis") }
+    }
+
+    /// The More index in its own navigation stack, without the tab item.
+    private func moreStack(path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
         NavigationStack(path: path) {
             ScreenScaffold(title: "More", subtitle: "Everything else, one tap away",
                            onRefresh: { await repo.refresh() },
@@ -545,7 +583,6 @@ struct RootTabView: View {
         }
         // Scroll the More index to the top on an at-root re-tap (#198 follow-up); read by its ScreenScaffold.
         .environment(\.scrollToTopSignal, scrollSignal)
-        .tabItem { Label("More", systemImage: "ellipsis") }
     }
 
     /// One titled, COLLAPSIBLE group in the More index (S2): the app's overline (UPPERCASE) becomes a
