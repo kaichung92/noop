@@ -122,7 +122,7 @@ final class TBDayTypeStore {
     /// Off = one target every day, as before day types.
     var enabled = true { didSet { save() } }
     /// Days set by hand (or by Coach). A day not here is picked automatically.
-    var assignments: [String: TBDayType] = [:] { didSet { save(); TBFastAlerts.reschedule() } }
+    var assignments: [String: TBDayType] = [:] { didSet { save(); rescheduleFastAlerts() } }
     /// Per-type settings changed from the defaults.
     private(set) var custom: [TBDayType: TBDayTypeSettings] = [:]
     /// Training (T) or Rest (R) for Monday…Sunday, set by hand. Nil = worked out from the gym log.
@@ -135,7 +135,7 @@ final class TBDayTypeStore {
     /// A day with high WHOOP effort counts as a training day even without a gym session.
     var useEffort = false { didSet { save() } }
     /// Notifications at fasting milestones.
-    var fastAlerts = false { didSet { save(); TBFastAlerts.reschedule() } }
+    var fastAlerts = false { didSet { save(); rescheduleFastAlerts() } }
 
     private var loading = false
 
@@ -170,6 +170,14 @@ final class TBDayTypeStore {
             balanceWeek = s.balanceWeek ?? true
         }
         loading = false
+    }
+
+    /// Not while loading: the scheduler reads `TBDayTypeStore.shared`, which is still being built during
+    /// `init`, and reading it there traps (libdispatch: "trying to lock recursively"). That crashed the
+    /// app on launch whenever a day type had been set by hand.
+    private func rescheduleFastAlerts() {
+        guard !loading else { return }
+        TBFastAlerts.reschedule()
     }
 
     private func save() {
