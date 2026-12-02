@@ -136,13 +136,22 @@ struct TBGymView: View {
                 .tbGymRow()
             }
 
+            // The workout as a timeline: done exercises one line each, the one you're on opened up, the
+            // rest one line each below.
             ForEach(Array(logs.enumerated()), id: \.element.id) { i, l in
-                Group {
-                    if l.name == current?.name { focusCard(l, index: i) }
-                    else if isDone(l) { doneCard(l) }
-                    else { upcomingCard(l, index: i) }
+                let node: TBTimelineRail.Node = l.name == current?.name ? .current
+                    : isDone(l) ? (l.hasData ? .done : .skipped) : .upcoming
+                HStack(alignment: .top, spacing: 10) {
+                    TBTimelineRail(node: node, first: i == 0, last: i == logs.count - 1,
+                                   doneAbove: i > 0 && isDone(logs[i - 1]), doneBelow: node == .done || node == .skipped)
+                    Group {
+                        if node == .current { focusCard(l, index: i) }
+                        else if isDone(l) { doneCard(l) }
+                        else { upcomingCard(l, index: i) }
+                    }
+                    .padding(.vertical, node == .current ? 6 : 2)
                 }
-                .tbGymRow()
+                .tbTimelineRow()
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
                         finished.remove(l.name)
@@ -188,6 +197,8 @@ struct TBGymView: View {
             TBGymSessionBar { confirmFinish = true }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: logged)
+        // The tab bar would cover the session bar and the Log button; it comes back on leaving.
+        .toolbar(.hidden, for: .tabBar)
         .navigationTitle("Gym log")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -461,9 +472,6 @@ struct TBGymView: View {
         let detail = [plan, last].compactMap { $0 }.joined(separator: " · ")
         return Button { focus = l.name } label: {
             HStack(spacing: 10) {
-                Text("\(i + 1)").font(.caption.weight(.semibold)).monospacedDigit().foregroundColor(.tbMuted)
-                    .frame(width: 24, height: 24)
-                    .overlay(Circle().strokeBorder(Color.tbStroke, lineWidth: 1))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(l.name).font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText).lineLimit(1)
                     if !detail.isEmpty { Text(detail).font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(1) }
@@ -471,8 +479,7 @@ struct TBGymView: View {
                 Spacer(minLength: 6)
                 tbCaps(def.muscle)
             }
-            .padding(12)
-            .background(NoopPanelSurface(cornerRadius: 16))
+            .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -491,23 +498,16 @@ struct TBGymView: View {
             what = (l.target.map { "\(n) of \($0) sets" } ?? "\(n) set\(n == 1 ? "" : "s")") + " · \(TBGymStore.setsText(l.sets))"
         }
         return Button { focus = l.name } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: l.hasData ? "checkmark" : "minus")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(l.hasData ? .tbProteinC : .tbMuted)
-                    .frame(width: 24, height: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(l.name).font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText).lineLimit(1)
-                        if pr { prBadge }
-                        Spacer(minLength: 6)
-                        tbCaps(def.muscle)
-                    }
-                    Text(what).font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(2)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(l.name).font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText.opacity(0.85)).lineLimit(1)
+                    if pr { prBadge }
+                    Spacer(minLength: 6)
+                    tbCaps(def.muscle)
                 }
+                Text(what).font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(2)
             }
-            .padding(12)
-            .background(NoopPanelSurface(cornerRadius: 16))
+            .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -668,9 +668,9 @@ struct TBGymView: View {
         gym.update(l, on: day)
     }
 
+    /// Loads a plan day. The session clock starts with the first logged set, not here.
     private func startDay(_ i: Int) {
         gym.startPlanDay(i, on: day)
-        if isToday { TBSessionTimer.touch(dayKey) }
         loadDay()
     }
 
@@ -733,6 +733,58 @@ private extension View {
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
     }
+
+    /// A timeline row: as `tbGymRow`, but with no gap above or below, so the rail runs unbroken.
+    func tbTimelineRow() -> some View {
+        listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+    }
+}
+
+/// The rail down the left of the workout timeline: a line through every exercise, with a node for each.
+/// Done is a filled mint check, skipped a dash, the one you're on a gold ring, the rest hollow. The line
+/// is mint where it joins done exercises.
+struct TBTimelineRail: View {
+    enum Node { case done, skipped, current, upcoming }
+    let node: Node
+    let first: Bool
+    let last: Bool
+    /// The exercise above is done: the line coming in is mint.
+    var doneAbove = false
+    /// This one is done: the line going out is mint.
+    var doneBelow = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(first ? Color.clear : (doneAbove ? Color.tbProteinC.opacity(0.6) : Color.tbStroke))
+                .frame(width: 2, height: node == .current ? 18 : 12)
+            dot.frame(width: 20, height: 20)
+            Rectangle().fill(last ? Color.clear : (doneBelow ? Color.tbProteinC.opacity(0.6) : Color.tbStroke))
+                .frame(width: 2)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(width: 22)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var dot: some View {
+        switch node {
+        case .done:
+            Circle().fill(Color.tbProteinC)
+                .overlay(Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundColor(.tbOnGold))
+        case .skipped:
+            Circle().strokeBorder(Color.tbMuted, lineWidth: 1.5)
+                .overlay(Image(systemName: "minus").font(.system(size: 9, weight: .bold)).foregroundColor(.tbMuted))
+        case .current:
+            Circle().strokeBorder(Color.tbGold, lineWidth: 2.5)
+                .overlay(Circle().fill(Color.tbGold).padding(5))
+        case .upcoming:
+            Circle().strokeBorder(Color.tbStroke, lineWidth: 1.5)
+                .background(Circle().fill(Color.tbBg))
+        }
+    }
 }
 
 // MARK: - Session and rest bar
@@ -743,6 +795,8 @@ struct TBGymSessionBar: View {
     let onFinish: () -> Void
     /// Bumped by the buttons so the bar redraws at once rather than on the next tick.
     @State private var bump = 0
+    @State private var pickingStart = false
+    @State private var startPick = Date()
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -752,15 +806,36 @@ struct TBGymSessionBar: View {
             if rest != nil || session {
                 HStack(spacing: 10) {
                     if session {
-                        Button(action: onFinish) {
+                        // Tap the session time to fix it: a start that was tapped by accident, or a clock
+                        // that should have started earlier.
+                        Menu {
+                            Button("Restart timer from now", systemImage: "arrow.counterclockwise") {
+                                TBSessionTimer.setStart(today)
+                                bump += 1
+                            }
+                            Button("Set start time…", systemImage: "clock") {
+                                startPick = TBSessionTimer.startDate(today) ?? Date()
+                                pickingStart = true
+                            }
+                            Button("Discard session", systemImage: "xmark.circle", role: .destructive) {
+                                TBSessionTimer.discard(today)
+                                TBRestTimer.stop()
+                                TBRestCoach.shared.stop()
+                                bump += 1
+                            }
+                            Divider()
+                            Button("Finish workout", systemImage: "flag.checkered", action: onFinish)
+                        } label: {
                             VStack(alignment: .leading, spacing: 1) {
-                                tbCaps("Session")
+                                HStack(spacing: 3) {
+                                    tbCaps("Session")
+                                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 8)).foregroundColor(.tbMuted)
+                                }
                                 Text(TBSessionTimer.clock(TBSessionTimer.elapsed(today, now: ctx.date) ?? 0))
                                     .font(.system(size: 17, weight: .semibold)).monospacedDigit().foregroundColor(.tbText)
                             }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Finish the workout")
+                        .accessibilityHint("Restart, set the start time, discard or finish the session")
                     }
                     if let rest {
                         if session { Rectangle().fill(Color.tbStroke).frame(width: 0.5, height: 30) }
@@ -800,6 +875,27 @@ struct TBGymSessionBar: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
                 .id(bump)
+                .sheet(isPresented: $pickingStart) {
+                    NavigationStack {
+                        DatePicker("Started at", selection: $startPick, in: ...Date(), displayedComponents: [.hourAndMinute])
+                            .datePickerStyle(.wheel)
+                            .labelsHidden()
+                            .padding()
+                            .navigationTitle("Session started at")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { pickingStart = false } }
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Set") {
+                                        TBSessionTimer.setStart(today, startPick)
+                                        pickingStart = false
+                                        bump += 1
+                                    }
+                                }
+                            }
+                    }
+                    .presentationDetents([.height(320)])
+                }
             }
         }
     }

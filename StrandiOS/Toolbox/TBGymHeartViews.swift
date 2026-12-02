@@ -2,22 +2,29 @@ import SwiftUI
 import Charts
 import StrandDesign
 
-/// Live heart rate on the gym log: the reading and its zone, the session's average and max, and the
-/// session so far as a line (sets are the peaks, rests the dips). Hidden until the strap sends heart rate.
+/// Heart rate for the whole session on the gym log: the live reading and its zone, the session's average
+/// and max, and the session from its first set to now as a line, with a dot at each set's peak. The line
+/// is the strap's stored heart rate since the session started (so it survives the app closing), joined
+/// to the live readings for the last stretch. Before a session it shows the last half hour. Hidden until
+/// there is heart rate to show.
 struct TBGymHeartStrip: View {
     let dayKey: String
 
     static var heartColor: Color { StrandPalette.liquidHeart }
     private var coach: TBRestCoach { TBRestCoach.shared }
 
+    /// The strap's stored readings since the session started, re-read every half minute.
+    @State private var stored: [TBRestCoach.Sample] = []
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let hr = coach.heartRate
-            let session = TBGymHRStore.shared.sessions[dayKey]
-            let start = TBSessionTimer.elapsed(dayKey, now: ctx.date).map { ctx.date.addingTimeInterval(-$0) }
-                ?? ctx.date.addingTimeInterval(-1_800)
-            let points = Self.downsample(coach.samples.filter { $0.at >= start }, to: 240)
-            if hr != nil || (session?.count ?? 0) > 0 {
+            let sessionStart = TBSessionTimer.startDate(dayKey)
+            let start = sessionStart ?? ctx.date.addingTimeInterval(-1_800)
+            let points = Self.downsample(merged(since: start), to: 300)
+            let marks = setMarks(since: start)
+            let stats = Self.stats(points)
+            if hr != nil || points.count >= 2 {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "heart.fill").font(.subheadline).foregroundColor(Self.heartColor)
@@ -26,21 +33,42 @@ struct TBGymHeartStrip: View {
                         Text("bpm").font(.caption).foregroundColor(.tbMuted)
                         if let hr, let z = TBRestCoach.zone(hr) { zoneChip(z) }
                         Spacer(minLength: 6)
-                        if let s = session, let avg = s.avg {
-                            Text("avg \(avg) · max \(s.max)").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                        if let stats {
+                            Text("avg \(stats.avg) · max \(stats.max)").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
                         }
                     }
                     if points.count >= 2 {
-                        Chart(Array(points.enumerated()), id: \.offset) { _, p in
-                            LineMark(x: .value("Time", p.at), y: .value("bpm", p.bpm))
-                                .foregroundStyle(Self.heartColor)
-                                .lineStyle(StrokeStyle(lineWidth: 1.8, lineJoin: .round))
-                                .interpolationMethod(.monotone)
+                        Chart {
+                            ForEach(Array(points.enumerated()), id: \.offset) { _, p in
+                                LineMark(x: .value("Time", p.at), y: .value("bpm", p.bpm))
+                                    .foregroundStyle(Self.heartColor)
+                                    .lineStyle(StrokeStyle(lineWidth: 1.8, lineJoin: .round))
+                                    .interpolationMethod(.monotone)
+                            }
+                            ForEach(Array(marks.enumerated()), id: \.offset) { _, m in
+                                PointMark(x: .value("Time", m.at), y: .value("bpm", m.bpm))
+                                    .foregroundStyle(Color.tbGold)
+                                    .symbolSize(28)
+                            }
                         }
-                        .chartXAxis(.hidden)
-                        .chartYAxis(.hidden)
+                        .chartXScale(domain: start...max(ctx.date, start.addingTimeInterval(60)))
+                        .chartXAxis {
+                            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                                AxisValueLabel(format: .dateTime.hour().minute())
+                                    .foregroundStyle(Color.tbMuted)
+                            }
+                        }
+                        .chartYAxis {
+                            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                                AxisGridLine().foregroundStyle(Color.tbStroke)
+                                AxisValueLabel().foregroundStyle(Color.tbMuted)
+                            }
+                        }
                         .chartYScale(domain: .automatic(includesZero: false))
-                        .frame(height: 40)
+                        .frame(height: 110)
+                        Text(sessionStart == nil ? "Last 30 minutes · the session starts with your first set"
+                                                 : "Whole session · dots are your sets")
+                            .font(.caption2).foregroundColor(.tbMuted)
                     }
                     if hr == nil {
                         Text("Waiting for heart rate from the strap").font(.caption).foregroundColor(.tbMuted)
@@ -50,6 +78,41 @@ struct TBGymHeartStrip: View {
                 .background(NoopPanelSurface(cornerRadius: 20))
             }
         }
+        .task(id: dayKey) {
+            while !Task.isCancelled {
+                await loadStored()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
+    }
+
+    /// Stored readings up to the first live one, then the live ones.
+    private func merged(since start: Date) -> [TBRestCoach.Sample] {
+        let live = coach.samples.filter { $0.at >= start }
+        let cut = live.first?.at ?? .distantFuture
+        return stored.filter { $0.at >= start && $0.at < cut } + live
+    }
+
+    private func loadStored() async {
+        guard let app = AppModel.shared, let start = TBSessionTimer.startDate(dayKey) else { return }
+        let rows = await app.repo.hrSamples(from: Int(start.timeIntervalSince1970), to: Int(Date().timeIntervalSince1970))
+        stored = rows.filter { $0.bpm > 0 }.map { TBRestCoach.Sample(at: Date(timeIntervalSince1970: TimeInterval($0.ts)), bpm: $0.bpm) }
+    }
+
+    /// Each set logged since `start` with its peak heart rate.
+    private func setMarks(since start: Date) -> [TBRestCoach.Sample] {
+        let prefix = dayKey + "|"
+        return TBGymHRStore.shared.sets.compactMap { key, hr in
+            guard key.hasPrefix(prefix), let at = hr.at, let peak = hr.peak else { return nil }
+            let date = Date(timeIntervalSince1970: at)
+            return date >= start ? TBRestCoach.Sample(at: date, bpm: peak) : nil
+        }
+    }
+
+    private static func stats(_ points: [TBRestCoach.Sample]) -> (avg: Int, max: Int)? {
+        guard !points.isEmpty else { return nil }
+        let avg = Double(points.reduce(0) { $0 + $1.bpm }) / Double(points.count)
+        return (Int(avg.rounded()), points.map(\.bpm).max() ?? 0)
     }
 
     private func zoneChip(_ z: Int) -> some View {

@@ -798,10 +798,32 @@ enum TBSessionTimer {
         if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: key(date)) }
     }
 
-    /// Something was logged now: starts the session, or keeps it going (reopening a finished one).
+    /// Something was logged now: keeps a running session going, or starts a new one. A session that was
+    /// finished, or left idle past `idle`, is not reopened, so an old start never runs into a new workout.
     static func touch(_ date: String) {
         let now = Date().timeIntervalSince1970
-        write(date, Session(start: read(date)?.start ?? now, last: now, end: nil))
+        if let s = read(date), s.end == nil, now - s.last < idle {
+            write(date, Session(start: s.start, last: now, end: nil))
+        } else {
+            write(date, Session(start: now, last: now, end: nil))
+        }
+    }
+
+    /// When the day's session started, finished or not; nil when there was none.
+    static func startDate(_ date: String) -> Date? {
+        read(date).map { Date(timeIntervalSince1970: $0.start) }
+    }
+
+    /// Starts the clock again from `at` (now by default), keeping the session going.
+    static func setStart(_ date: String, _ at: Date = Date()) {
+        let now = Date().timeIntervalSince1970
+        let start = min(at.timeIntervalSince1970, now)
+        write(date, Session(start: start, last: now, end: nil))
+    }
+
+    /// Drops the day's session: no timer, nothing to finish. Logged sets are untouched.
+    static func discard(_ date: String) {
+        UserDefaults.standard.removeObject(forKey: key(date))
     }
 
     static func finish(_ date: String) {

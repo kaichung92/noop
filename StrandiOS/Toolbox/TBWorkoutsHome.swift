@@ -101,8 +101,8 @@ struct TBWorkoutsHomeView: View {
                     }
                     Spacer(minLength: 8)
                     Button("Start") {
+                        // The session clock starts with the first logged set, not here.
                         gym.startPlanDay(gym.nextPlanDay, on: Date())
-                        TBSessionTimer.touch(todayKey)
                         openDay = Date()
                     }
                     .buttonStyle(TBPillButtonStyle(prominent: true, compact: true))

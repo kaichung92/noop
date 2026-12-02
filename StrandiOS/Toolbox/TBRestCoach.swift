@@ -71,6 +71,8 @@ final class TBGymHRStore {
         var peak: Int?
         /// Seconds rested before this set.
         var rest: Int?
+        /// When the set was logged (Unix seconds), for its marker on the session graph.
+        var at: Double? = nil
     }
 
     struct SessionHR: Codable, Hashable {
@@ -259,7 +261,7 @@ final class TBRestCoach {
         let peak = samples.filter { $0.at >= windowStart }.map(\.bpm).max()
         let restBefore = rest.map { Int(now.timeIntervalSince($0.start)) }.flatMap { $0 <= 900 ? $0 : nil }
         if peak != nil || restBefore != nil {
-            TBGymHRStore.shared.record(.init(peak: peak, rest: restBefore), today, exercise, setIndex)
+            TBGymHRStore.shared.record(.init(peak: peak, rest: restBefore, at: now.timeIntervalSince1970), today, exercise, setIndex)
         }
         lastSetAt = now
         cancelNotification()
