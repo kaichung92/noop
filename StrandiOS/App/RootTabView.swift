@@ -150,6 +150,8 @@ struct RootTabView: View {
                     }
                 }
             }
+            // Fork: the Coach circle glows (drawn inside the native circle; see TBCoachGlowInstaller).
+            .background(TBCoachGlowInstaller(selected: selectedTab == 3, enabled: coachEnabled))
         } else {
         TabView(selection: nativeTabSelection) {
             tab(todayTabRoot, "Today", "square.grid.2x2", path: $tabPaths[0], scrollSignal: scrollTop[0]).tag(0)
