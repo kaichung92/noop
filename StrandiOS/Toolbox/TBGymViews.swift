@@ -245,8 +245,12 @@ struct TBGymView: View {
         .onAppear {
             loadDay()
             TBRestCoach.shared.gymLogVisible(true)
+            TBTabBarVisibility.shared.hide("gym")
         }
-        .onDisappear { TBRestCoach.shared.gymLogVisible(false) }
+        .onDisappear {
+            TBRestCoach.shared.gymLogVisible(false)
+            TBTabBarVisibility.shared.show("gym")
+        }
         .onChange(of: dayKey) { _, _ in loadDay() }
         .onChange(of: finished) { _, names in TBGymFinished.set(names, dayKey) }
     }

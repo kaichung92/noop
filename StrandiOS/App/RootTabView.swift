@@ -21,6 +21,8 @@ struct RootTabView: View {
     /// daily brief is cancelled, because the brief calls a provider from the BACKGROUND with no UI
     /// attached and would otherwise keep posting AI notifications for a feature the wearer switched off.
     @AppStorage("noop.coachEnabled") private var coachEnabled = true
+    /// Fork: the keyboard is up, so the app's own tab bar steps aside (the system bar hid behind it).
+    @State private var keyboardUp = false
     @AppStorage("noop.bottomBarAutoHide") private var bottomBarAutoHide = false
 
     /// The live gym session, owned at the app root — see `LiftSessionController`.
@@ -128,30 +130,45 @@ struct RootTabView: View {
         // the corresponding system material and safe-area behaviour from the same TabView.
         Group {
         if #available(iOS 18.0, *) {
-            // Fork: Coach sits apart from the other tabs in its own circle at the trailing end (iOS 26 draws
-            // a `.search`-role tab that way; earlier releases show it as the last tab). Coach has no
-            // `.searchable`, so the role changes only where the tab is drawn. Tags are unchanged.
+            // Fork: the app draws its own tab bar here (TBTabBar): Today, Trends, Sleep and More in a glass
+            // capsule, and Coach as a glowing circle beside it. iOS decides on its own whether a separate
+            // tab gets its own circle (iOS 27 puts it back in line), so the system bar is hidden on every
+            // tab and the app's bar takes its place, in the bottom safe area so content clears it. It
+            // steps aside for the keyboard and for screens that ask (the gym log). Tags are unchanged.
             TabView(selection: nativeTabSelection) {
                 Tab("Today", systemImage: "square.grid.2x2", value: 0) {
                     tabStack(todayTabRoot, path: $tabPaths[0], scrollSignal: scrollTop[0])
+                        .toolbar(.hidden, for: .tabBar)
                 }
                 Tab("Trends", systemImage: "chart.line.uptrend.xyaxis", value: 1) {
                     tabStack(TrendsView(), path: $tabPaths[1], scrollSignal: scrollTop[1])
+                        .toolbar(.hidden, for: .tabBar)
                 }
                 Tab("Sleep", systemImage: "bed.double", value: 2) {
                     tabStack(SleepView(), path: $tabPaths[2], scrollSignal: scrollTop[2])
+                        .toolbar(.hidden, for: .tabBar)
                 }
                 Tab("More", systemImage: "ellipsis", value: 4) {
                     moreStack(path: $tabPaths[4], scrollSignal: scrollTop[4])
+                        .toolbar(.hidden, for: .tabBar)
                 }
                 if coachEnabled {
-                    Tab("Coach", systemImage: "sparkles", value: 3, role: .search) {
+                    Tab("Coach", systemImage: "sparkles", value: 3) {
                         tabStack(CoachView(), path: $tabPaths[3], scrollSignal: scrollTop[3])
+                            .toolbar(.hidden, for: .tabBar)
                     }
                 }
             }
-            // Fork: the Coach circle glows (drawn inside the native circle; see TBCoachGlowInstaller).
-            .background(TBCoachGlowInstaller(selected: selectedTab == 3, enabled: coachEnabled))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !keyboardUp && !TBTabBarVisibility.shared.hidden {
+                    TBTabBar(selected: selectedTab, coachEnabled: coachEnabled) { nativeTabSelection.wrappedValue = $0 }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: keyboardUp)
+            .animation(.easeOut(duration: 0.2), value: TBTabBarVisibility.shared.hidden)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         } else {
         TabView(selection: nativeTabSelection) {
             tab(todayTabRoot, "Today", "square.grid.2x2", path: $tabPaths[0], scrollSignal: scrollTop[0]).tag(0)

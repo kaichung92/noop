@@ -272,3 +272,101 @@ struct TBCoachGlowInstaller: UIViewRepresentable {
         #endif
     }
 }
+
+// MARK: - The app's own tab bar
+
+/// Screens that want the tab bar out of the way (the gym log) say so here, by name, while they show.
+@MainActor
+@Observable
+final class TBTabBarVisibility {
+    static let shared = TBTabBarVisibility()
+    private(set) var hiders: Set<String> = []
+    var hidden: Bool { !hiders.isEmpty }
+
+    func hide(_ who: String) { hiders.insert(who) }
+    func show(_ who: String) { hiders.remove(who) }
+}
+
+/// Toolbox (fork): the tab bar the app draws in place of the system one on iOS 18 and later: Today,
+/// Trends, Sleep and More in a glass capsule (iOS 26 glass, material before), and Coach as the glowing
+/// circle beside it. The same on every iOS version, which the system bar is not: iOS 26 drew a separate
+/// tab as its own circle, iOS 27 puts it back in line. Taps go through the shell's selection, so a
+/// re-tap still pops to the root or scrolls to the top.
+struct TBTabBar: View {
+    let selected: Int
+    let coachEnabled: Bool
+    let select: (Int) -> Void
+
+    private struct Item: Identifiable {
+        let tag: Int
+        let title: LocalizedStringKey
+        let icon: String
+        var id: Int { tag }
+    }
+
+    private let items = [
+        Item(tag: 0, title: "Today", icon: "square.grid.2x2"),
+        Item(tag: 1, title: "Trends", icon: "chart.line.uptrend.xyaxis"),
+        Item(tag: 2, title: "Sleep", icon: "bed.double"),
+        Item(tag: 4, title: "More", icon: "ellipsis"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                ForEach(items) { item in
+                    let on = selected == item.tag
+                    Button { select(item.tag) } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 19, weight: .semibold))
+                                .frame(height: 22)
+                            Text(item.title).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
+                        }
+                        .foregroundStyle(on ? StrandPalette.accent : StrandPalette.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background {
+                            if on { Capsule().fill(StrandPalette.surfaceInset) }
+                        }
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(4)
+            .modifier(TBGlassCapsule())
+
+            if coachEnabled {
+                Button { select(3) } label: {
+                    ZStack {
+                        Circle().fill(Color.clear)
+                        TBCoachGlowButton(selected: selected == 3)
+                    }
+                    .frame(width: 62, height: 62)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Coach")
+                .accessibilityAddTraits(selected == 3 ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+    }
+}
+
+/// Liquid glass on iOS 26 and later; the thin material before it.
+private struct TBGlassCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(StrandPalette.hairline, lineWidth: 0.5))
+        }
+    }
+}
