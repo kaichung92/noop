@@ -14,6 +14,12 @@ struct CaloriesBalance: Equatable {
     var deficit: Double
     var proteinG: Double
     var proteinGoalG: Double
+    /// The day type's letter (T, R, L, C, F, H) and colour, shown as a badge; nil when day types are off
+    /// (and in the widget).
+    var dayLetter: String? = nil
+    var dayTint: Color? = nil
+    /// Hours since food was last logged, on a Fast day.
+    var fastingHours: Double? = nil
 
     /// In minus NOOP's out so far, exactly the two numbers the card shows. Negative = deficit.
     var net: Double? { outKcal.map { inKcal - $0 } }
@@ -118,6 +124,14 @@ struct CaloriesCardContent: View {
                         .foregroundStyle(StrandPalette.metricAmber)
                     Text("BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1)
                         .foregroundStyle(StrandPalette.textSecondary)
+                    if let letter = balance.dayLetter {
+                        Spacer(minLength: 4)
+                        Text(letter)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(StrandPalette.surfaceBase)
+                            .frame(width: 16, height: 16)
+                            .background(Circle().fill(balance.dayTint ?? StrandPalette.accent))
+                    }
                 }
                 Text(balance.net.map { "\(caloriesSigned($0)) kcal" } ?? "—")
                     .font(.system(size: compact ? 22 : 24, weight: .bold)).monospacedDigit()
@@ -137,7 +151,11 @@ struct CaloriesCardContent: View {
 
     /// "1,475 in · 2,093 out": the two numbers the balance is made of.
     private var detailText: String {
-        "\(caloriesFmt(balance.inKcal)) in · \(balance.outKcal.map(caloriesFmt) ?? "—") out"
+        if let h = balance.fastingHours {
+            return "Fasted \(h >= 48 ? "\(Int(h / 24)) d \(Int(h.truncatingRemainder(dividingBy: 24))) h" : "\(Int(h)) h") · "
+                + "\(caloriesFmt(balance.inKcal)) in"
+        }
+        return "\(caloriesFmt(balance.inKcal)) in · \(balance.outKcal.map(caloriesFmt) ?? "—") out"
     }
 }
 

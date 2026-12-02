@@ -91,6 +91,8 @@ final class TBCalorieStore {
         let key = Self.dayFormat.string(from: day)
         var e = entry
         if e.meal == nil { e.meal = mealForNextAdd ?? TBMeal.forTime() }
+        // Logged for the day in progress (which runs until about 04:00 the next morning): keep the time.
+        if e.time == nil, Date().timeIntervalSince(day) < 30 * 3_600 { e.time = Date() }
         logs[key, default: []].append(e)
         TBNutritionSync.sync(day: key, entries: logs[key] ?? [])
     }

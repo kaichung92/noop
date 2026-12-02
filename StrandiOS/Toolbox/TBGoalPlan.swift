@@ -258,6 +258,9 @@ final class TBGoalReviewer {
     target in one review unless the data is clearly far off. Keep the targets as they are when they're working.
     - With too little data to judge, use the verdict not_enough_data, keep the current targets, and say what \
     to log.
+    - When day types are on, the target you recommend is the BASE that each day type moves. Judge each \
+    week against its total (the week's average), not day by day: cheat, load and holiday days and fasts are \
+    planned, so a cheat day over its base target is not going off plan, and a holiday week is not a stall.
 
     Write plainly and specifically, using their numbers. No greetings, no medical advice, no disclaimers. \
     The summary is two or three sentences. Each action is one short sentence about this coming week, at most \
@@ -283,6 +286,60 @@ final class TBGoalReviewer {
     }
 
     private static func f1(_ v: Double) -> String { String(format: "%.1f", v) }
+
+    /// Day types, when on: what each type does, this week day by day with its targets, the last weeks
+    /// as letters, and this week's average. Shared by the weekly review and Coach.
+    static func dayTypeLines(data: TBEnergyData, today: String, window: Int) -> [String] {
+        let store = TBDayTypeStore.shared
+        guard store.enabled else { return ["Day types: off (the same targets every day)."] }
+        let planner = TBDayPlanner(data: data)
+        var lines = ["", "Day types are on. The base target above is moved per day by the day's type "
+            + "(letters: T training, R rest, L load, C cheat, F fast, H holiday):"]
+        for t in TBDayType.allCases {
+            let s = store.settings(t)
+            var d = "- \(t.letter) \(t.title): "
+            switch t {
+            case .training, .rest: d += "base \(tbSigned(s.kcalChange)) kcal, "
+            case .load, .holiday: d += "maintenance \(tbSigned(s.kcalChange)) kcal, "
+            case .cheat: d += "no calorie limit, "
+            case .fast: d += "0 kcal"
+            }
+            if t != .fast { d += "protein \(String(format: "%.1f", s.proteinPerKg)) g/kg lean (\(tbFmt0(planner.protein(t))) g)" }
+            if t != .fast && t != .cheat { d += ", fat \(Int((s.fatShare * 100).rounded()))% of calories, carbs the rest" }
+            lines.append(d)
+        }
+        lines.append("Options: cheat days \(store.spreadCheat ? "are paid back over the rest of their week" : "are not paid back"); "
+            + "high WHOOP effort \(store.useEffort ? "counts" : "doesn't count") as training; usual week "
+            + store.weekPattern.map(\.letter).joined() + " (Mon–Sun, \(store.pattern == nil ? "from the gym log" : "set by hand")).")
+        let cal = data.calibration()
+        lines.append("This week (date, type, set by hand or auto, calorie target, protein / carbs / fat g):")
+        for k in TBDayPlanner.weekKeys(today) {
+            guard let p = planner.day(k) else { continue }
+            var l = "- \(k) \(weekday(k)) \(p.type.letter)\(p.auto ? " auto" : "")"
+            let e = TBDay.date(k).map { data.energy(on: $0) }
+            let burn = e.flatMap { $0.source == .none && !$0.isToday ? nil : data.targetBurn($0, calibration: cal) }
+            if p.isOpen { l += ": no limit" }
+            else if let kcal = p.isFast ? 0 : burn.flatMap({ p.kcalTarget(burn: $0) }) {
+                let m = p.macros(kcal: kcal)
+                l += ": \(tbFmt0(kcal)) kcal, P \(tbFmt0(p.protein))" + (m.map { " C \(tbFmt0($0.carbs)) F \(tbFmt0($0.fat))" } ?? "")
+            } else if let d = p.deficit { l += ": \(tbCalorieTargetText(d)), P \(tbFmt0(p.protein))" }
+            if p.cheatPayback >= 1 { l += " (includes \(tbFmt0(p.cheatPayback)) kcal paying back a cheat day)" }
+            if k == today { l += " ← today" }
+            lines.append(l)
+        }
+        if let avg = planner.weekAverageDeficit(today) { lines.append("This week's average: \(tbCalorieTargetText(avg)).") }
+        // Earlier weeks as letters, oldest first, so the review can see the pattern.
+        if let end = TBDay.date(today) {
+            let keys = (1...window).reversed().compactMap { Calendar.current.date(byAdding: .day, value: -$0, to: end) }
+                .map { TBCalorieStore.dayFormat.string(from: $0) }
+            if let first = keys.first {
+                lines.append("Day types for the \(window) days before today, from \(first): "
+                    + keys.map { store.type(on: $0, today: today).type.letter }.joined())
+            }
+        }
+        lines.append("Fasting: \(TBFasting.hours().map { "last logged food \(TBFasting.hoursText($0)) ago" } ?? "no timed food log yet").")
+        return lines
+    }
 
     private static func weekday(_ key: String) -> String {
         TBDay.date(key).map { $0.formatted(.dateTime.weekday(.abbreviated)) } ?? ""
@@ -341,6 +398,7 @@ final class TBGoalReviewer {
                          + (plan.etaWeeks.map { ", about \(Int($0.rounded())) weeks" } ?? ""))
         }
         lines.append("Targets in use now: \(tbCalorieTargetText(TBEnergyTarget.deficit)) (\(TBEnergyTarget.isFromGoal ? "from the body goal" : "set by hand")), protein \(tbFmt0(food.proteinGoal)) g/day, sugar under \(tbFmt0(food.sugarLimit)) g/day")
+        lines += dayTypeLines(data: data, today: today, window: window)
 
         let cal = data.calibration()
         if cal.isActive, let observed = cal.observedBurn {
@@ -354,8 +412,14 @@ final class TBGoalReviewer {
         var todayLine = "Today so far: \(tbFmt0(now.inKcal ?? 0)) kcal eaten, \(tbFmt0(todayProtein)) g protein"
         if now.source != .none {
             todayLine += ", \(tbFmt0(now.outKcal)) kcal burned so far"
-            let left = data.targetBurn(now, calibration: cal) - TBEnergyTarget.deficit - (now.inKcal ?? 0)
-            todayLine += left >= 0 ? ", about \(tbFmt0(left)) kcal left today" : ", \(tbFmt0(-left)) kcal over today's target"
+            let burn = data.targetBurn(now, calibration: cal)
+            let planned = TBDayPlanner(data: data).day(now.day)
+            if planned?.isOpen == true {
+                todayLine += ", today is a cheat day with no limit"
+            } else {
+                let left = (planned?.kcalTarget(burn: burn) ?? (burn - TBEnergyTarget.deficit)) - (now.inKcal ?? 0)
+                todayLine += left >= 0 ? ", about \(tbFmt0(left)) kcal left today" : ", \(tbFmt0(-left)) kcal over today's target"
+            }
         }
         lines.append(todayLine)
         if !todayLog.isEmpty {

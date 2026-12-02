@@ -11,20 +11,22 @@ enum TBCaloriesWidgetPublisher {
 
     /// `force` writes and reloads even when nothing changed (on leaving the app), so the widget can never
     /// be left on a snapshot taken before NOOP's data finished loading.
-    static func publish(_ data: TBEnergyData, deficit: Double = TBEnergyTarget.deficit, force: Bool = false) {
+    static func publish(_ data: TBEnergyData, deficit baseDeficit: Double = TBEnergyTarget.deficit, force: Bool = false) {
         let today = data.today()
         let entries = data.food.logs[today.day] ?? []
-        // 0 = no NOOP burn to build a target on; the widget shows a dash for it.
-        let target = today.projectedOutKcal > 0
-            ? max(data.targetBurn(today, calibration: data.calibration()) - deficit, 0) : 0
         let burn: Double? = today.projectedOutKcal > 0 ? data.targetBurn(today, calibration: data.calibration()) : nil
+        // With day types on, today's own target (a Fast is 0; a Cheat day is drawn at maintenance).
+        let planned = TBDayPlanner(data: data).day(today.day)
+        let deficit = planned.map { p in burn.map { p.displayDeficit(burn: $0) } ?? (p.deficit ?? 0) } ?? baseDeficit
+        // 0 = no NOOP burn to build a target on; the widget shows a dash for it.
+        let target = burn.map { max($0 - deficit, 0) } ?? 0
         var snap = CaloriesWidgetData(
             day: today.day,
             inKcal: today.inKcal ?? 0,
             outKcal: today.outKcal,
             targetKcal: target,
             proteinG: entries.reduce(0) { $0 + ($1.protein ?? 0) },
-            proteinGoalG: data.food.proteinGoal,
+            proteinGoalG: planned?.protein ?? data.food.proteinGoal,
             carbsG: entries.reduce(0) { $0 + ($1.carbs ?? 0) },
             fatG: entries.reduce(0) { $0 + ($1.fat ?? 0) },
             updated: Date(),

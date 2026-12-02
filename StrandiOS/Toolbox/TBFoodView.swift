@@ -21,7 +21,7 @@ struct TBFoodView: View {
     @State private var expanded: Set<TBMeal> = []
 
     enum Sheet: Identifiable {
-        case addFood, quickAdd, newRecipe, goals, aiEstimate, aiCamera, aiSettings
+        case addFood, quickAdd, newRecipe, goals, aiEstimate, aiCamera, aiSettings, dayTypes, dayRange
         var id: Int { hashValue }
     }
 
@@ -34,7 +34,7 @@ struct TBFoodView: View {
     /// Changes whenever a figure the Calories widget shows could have changed.
     private var widgetKey: String {
         let todayLog = store.logs[todayKey] ?? []
-        return "\(todayKey)|\(todayLog.count)|\(todayLog.reduce(0) { $0 + $1.kcal })|\(deficit)|\(store.proteinGoal)|\(repo.days.last?.activeKcalEst ?? 0)"
+        return "\(todayKey)|\(todayLog.count)|\(todayLog.reduce(0) { $0 + $1.kcal })|\(deficit)|\(store.proteinGoal)|\(TBDayTypeStore.shared.assignments[todayKey]?.rawValue ?? "auto")|\(repo.days.last?.activeKcalEst ?? 0)"
     }
     private var data: TBEnergyData { TBEnergyData(repo: repo, profile: profile, food: store, bodyStore: bodyStore) }
 
@@ -71,6 +71,7 @@ struct TBFoodView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Targets", systemImage: "target") { sheet = .goals }
+                    Button("Day types", systemImage: "calendar.day.timeline.left") { sheet = .dayTypes }
                     Button("AI settings", systemImage: "key.fill") { sheet = .aiSettings }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("Food settings")
@@ -86,6 +87,8 @@ struct TBFoodView: View {
                 case .aiEstimate: TBAIEstimateView(day: day)
                 case .aiCamera: TBAIEstimateView(day: day, startWithCamera: true)
                 case .aiSettings: TBAISettingsView()
+                case .dayTypes: TBDayTypeSettingsView()
+                case .dayRange: TBDayTypeRangeView(start: day)
                 }
             }
             .environment(store)
@@ -104,7 +107,8 @@ struct TBFoodView: View {
         }
         .task(id: widgetKey) {
             await TBAppleCalories.shared.refresh(repo)
-            TBCaloriesWidgetPublisher.publish(data, deficit: deficit)
+            TBCaloriesWidgetPublisher.publish(data)
+            TBFastAlerts.reschedule()
         }
         .onChange(of: sheet == nil) { _, closed in
             if closed { deficit = TBEnergyTarget.deficit; store.mealForNextAdd = nil }
@@ -248,7 +252,20 @@ struct TBFoodView: View {
         let net = out.map { kcal - $0 }
         // What's left before the target; the weight-trend adjustment, when active, scales the burn.
         let cal = data.calibration()
-        let left = out.map { $0 * cal.factor - deficit - kcal }
+        // With day types on, the day's own targets, built on the day's projected burn (today's is still
+        // accumulating, so it uses your usual burn until it passes it).
+        let planned = TBDayPlanner(data: data).day(dayKey)
+        let projected: Double? = energy.source == .none ? nil : data.targetBurn(energy, calibration: cal)
+        let kcalTarget: Double? = planned.flatMap { p in p.isFast ? 0 : projected.flatMap { p.kcalTarget(burn: $0) } }
+        let left: Double?
+        if let planned {
+            left = planned.isOpen ? nil : kcalTarget.map { $0 - kcal }
+        } else {
+            left = out.map { $0 * cal.factor - deficit - kcal }
+        }
+        let barTarget: Double = planned.map { p in -(projected.map { p.displayDeficit(burn: $0) } ?? (p.deficit ?? 0)) } ?? -deficit
+        let proteinGoal = planned?.protein ?? store.proteinGoal
+        let macroGoals = planned?.macros(kcal: kcalTarget)
         let kp = protein * 4, kc = carbs * 4, kf = fat * 9
         let macroKcal = kp + kc + kf
 
@@ -260,6 +277,21 @@ struct TBFoodView: View {
                 Spacer()
                 Button { shift(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(.bordered)
                     .disabled(isShowingToday)
+            }
+
+            if let planned {
+                HStack {
+                    TBDayTypeChip(key: dayKey, planned: planned, onSettings: { sheet = .dayTypes }, onRange: { sheet = .dayRange })
+                    Spacer()
+                    if planned.isFast, isShowingToday, let h = TBFasting.hours() {
+                        Label("Fasted \(TBFasting.hoursText(h))", systemImage: "hourglass")
+                            .font(.subheadline.weight(.semibold)).monospacedDigit().foregroundColor(TBDayType.fast.color)
+                    } else if let kcalTarget, !planned.isFast {
+                        Text("Target \(tbFmt0(kcalTarget)) kcal").font(.subheadline).monospacedDigit().foregroundColor(.tbMuted)
+                    } else if planned.isOpen {
+                        Text("No limit today").font(.subheadline).foregroundColor(.tbMuted)
+                    }
+                }
             }
 
             // Balance
@@ -278,19 +310,25 @@ struct TBFoodView: View {
                 }
                 Text("\(tbFmt0(kcal)) in · \(out.map(tbFmt0) ?? "—") out")
                     .font(.footnote).monospacedDigit().foregroundColor(.tbMuted)
-                CaloriesBalanceBar(net: net, target: -deficit, height: 6)
+                CaloriesBalanceBar(net: net, target: barTarget, height: 6)
                     .padding(.top, 6)
                 calibrationNote(cal)
+                if let planned, planned.cheatPayback >= 1 {
+                    Label("\(tbFmt0(planned.cheatPayback)) kcal less to make up this week's cheat day", systemImage: "arrow.uturn.backward")
+                        .font(.caption).foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8)
+                }
             }
 
             Divider().overlay(Color.tbStroke)
 
             // Nutrition
             HStack(alignment: .center, spacing: 12) {
-                ProteinHalfGauge(grams: protein, goal: store.proteinGoal, width: 118)
+                ProteinHalfGauge(grams: protein, goal: proteinGoal, width: 118)
                 HStack(alignment: .top, spacing: 8) {
-                    macroColumn("Carbs", "\(tbFmt0(carbs))g", pct(kc, macroKcal), .tbCarbsC)
-                    macroColumn("Fat", "\(tbFmt0(fat))g", pct(kf, macroKcal), .tbFatC)
+                    macroColumn("Carbs", "\(tbFmt0(carbs))g", macroGoals.map { "of \(tbFmt0($0.carbs))g" } ?? pct(kc, macroKcal), .tbCarbsC,
+                                alert: macroGoals.map { carbs > $0.carbs + 10 } ?? false)
+                    macroColumn("Fat", "\(tbFmt0(fat))g", macroGoals.map { "of \(tbFmt0($0.fat))g" } ?? pct(kf, macroKcal), .tbFatC,
+                                alert: macroGoals.map { fat > $0.fat + 5 } ?? false)
                     macroColumn("Sugar", "\(tbFmt0(sugar))g",
                                 sugarOver ? "\(tbFmt0(sugar - store.sugarLimit)) over" : "of \(tbFmt0(store.sugarLimit))",
                                 sugarOver ? .tbLossRed : .tbSugarC, alert: sugarOver)

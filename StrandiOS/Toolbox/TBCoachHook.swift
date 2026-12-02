@@ -31,9 +31,17 @@ enum TBCoachHook {
         let day = data.today()
         let eaten = day.inKcal ?? 0
         let protein = (food.logs[today] ?? []).reduce(0) { $0 + ($1.protein ?? 0) }
-        let proteinLeft = food.proteinGoal - protein
-        if day.source != .none {
-            let left = data.targetBurn(day, calibration: data.calibration()) - TBEnergyTarget.deficit - eaten
+        // With day types on, today's own targets.
+        let planned = TBDayPlanner(data: data).day(today)
+        let proteinLeft = (planned?.protein ?? food.proteinGoal) - protein
+        if let p = planned, p.isFast {
+            add(85, TBFasting.hours().map { "I've fasted \(TBFasting.hoursText($0)). How should I break the fast?" }
+                ?? "I'm fasting today. How should I break the fast?")
+        } else if let p = planned, p.isOpen {
+            add(70, "It's my cheat day. How do I keep it from undoing the week?")
+        } else if day.source != .none {
+            let burn = data.targetBurn(day, calibration: data.calibration())
+            let left = (planned?.kcalTarget(burn: burn) ?? (burn - TBEnergyTarget.deficit)) - eaten
             if left < -150 {
                 add(90, "I'm \(tbFmt0(-left)) kcal over today. How do I make up for it?")
             } else if left > 150 {

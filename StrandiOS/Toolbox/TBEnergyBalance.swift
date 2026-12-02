@@ -157,7 +157,9 @@ struct TBEnergyData {
 
     /// The weight-trend correction, from the last 28 completed days.
     func calibration(now: Date = Date()) -> TBCalibration {
-        let window = days(TBCalibration.windowDays + 1, now: now).filter { !$0.isToday }
+        // Holiday days (a day type) are left out: they are not eaten to target or logged carefully.
+        let holidays = Set(TBDayTypeStore.shared.assignments.filter { $0.value == .holiday }.keys)
+        let window = days(TBCalibration.windowDays + 1, now: now).filter { !$0.isToday && !holidays.contains($0.day) }
         let logged = window.filter { $0.inKcal != nil && $0.source != .none }
         let n = Double(logged.count)
         let avgIn = n > 0 ? logged.reduce(0) { $0 + ($1.inKcal ?? 0) } / n : 0
@@ -165,7 +167,9 @@ struct TBEnergyData {
 
         // Weigh-ins in the same window, and the trend through them. The latest must be from the last week.
         let todayNum = TBBodyStore.dayNumber(todayKey(now: now))
-        let recent = bodyStore.entries.filter { (todayNum - TBCalibration.windowDays...todayNum).contains(TBBodyStore.dayNumber($0.date)) }
+        let recent = bodyStore.entries.filter {
+            (todayNum - TBCalibration.windowDays...todayNum).contains(TBBodyStore.dayNumber($0.date)) && !holidays.contains($0.date)
+        }
         let fresh = recent.last.map { todayNum - TBBodyStore.dayNumber($0.date) <= 7 } ?? false
         let trend = fresh ? TBBodyStore.trendPerWeek(recent) : nil
 
@@ -295,6 +299,7 @@ struct TBEnergyHistory: View {
         let byKey = Dictionary(days.map { ($0.day, $0) }, uniquingKeysWith: { a, _ in a })
         let factor = data.calibration().factor
         let last30 = Array(days.filter { !$0.isToday }.suffix(30))
+        let planner = TBDayPlanner(data: data, known: byKey)
 
         Section {
             Picker("Map", selection: $map) {
@@ -309,7 +314,7 @@ struct TBEnergyHistory: View {
                     Text("\(Self.weeks) weeks").font(.caption).foregroundColor(.tbMuted)
                 }
                 TBDayHeatmap(weeks: Self.weeks, today: todayKey, selected: selectedDay,
-                             color: { k in byKey[k].flatMap { score($0, factor: factor) }.map { fill($0) } },
+                             color: { k in byKey[k].flatMap { score($0, factor: factor, planner: planner) }.map { fill($0) } },
                              onTap: { _, date in onSelect(date) })
                 legend
             }
@@ -317,7 +322,7 @@ struct TBEnergyHistory: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 tbCaps("Last 30 days")
-                summary(last30, factor: factor)
+                summary(last30, factor: factor, planner: planner)
             }
             .padding(.vertical, 4)
         } header: { Text("History") }
@@ -341,21 +346,25 @@ struct TBEnergyHistory: View {
     }
 
     /// 0 on target … 3 well off. Nil when there is nothing to judge (no food logged, or no NOOP burn
-    /// for the calories map). Today is judged on what is known so far.
-    private func score(_ d: TBEnergyDay, factor: Double) -> Int? {
+    /// for the calories map). Today is judged on what is known so far. With day types on, each day is
+    /// judged on its own type's target, and a Cheat day is always on target.
+    private func score(_ d: TBEnergyDay, factor: Double, planner: TBDayPlanner) -> Int? {
         guard let eaten = d.inKcal else { return nil }
+        let plan = planner.day(d.day)
         switch map {
         case .calories:
             guard d.source != .none else { return nil }
-            let target = d.projectedOutKcal * factor - deficit
+            if plan?.isOpen == true { return 0 }
+            let burn = d.projectedOutKcal * factor
+            let target = plan?.kcalTarget(burn: burn) ?? (burn - deficit)
             // Off = eaten above target when losing / maintaining, below it when gaining.
-            let off = deficit >= 0 ? eaten - target : target - eaten
+            let off = burn - target >= 0 ? eaten - target : target - eaten
             if off <= 0 { return 0 }
             if off <= 150 { return 1 }
             if off <= 400 { return 2 }
             return 3
         case .protein:
-            let goal = data.food.proteinGoal
+            let goal = plan?.protein ?? data.food.proteinGoal
             guard goal > 0 else { return nil }
             let protein = (data.food.logs[d.day] ?? []).reduce(0) { $0 + ($1.protein ?? 0) }
             let frac = protein / goal
@@ -378,11 +387,11 @@ struct TBEnergyHistory: View {
 
     // ── Last 30 days ──
 
-    private func summary(_ days: [TBEnergyDay], factor: Double) -> some View {
+    private func summary(_ days: [TBEnergyDay], factor: Double, planner: TBDayPlanner) -> some View {
         let logged = days.filter { $0.inKcal != nil }
         let judged = logged.filter { $0.source != .none }
         let n = max(Double(judged.count), 1)
-        let onTarget = judged.filter { score($0, factor: factor) == 0 }.count
+        let onTarget = judged.filter { score($0, factor: factor, planner: planner) == 0 }.count
         let avgIn = judged.reduce(0) { $0 + ($1.inKcal ?? 0) } / n
         let avgOut = judged.reduce(0) { $0 + $1.outKcal } / n
         let entries = logged.map { data.food.logs[$0.day] ?? [] }
@@ -390,7 +399,9 @@ struct TBEnergyHistory: View {
         let avgP = entries.reduce(0) { $0 + $1.reduce(0) { $0 + ($1.protein ?? 0) } } / m
         let avgC = entries.reduce(0) { $0 + $1.reduce(0) { $0 + ($1.carbs ?? 0) } } / m
         let avgF = entries.reduce(0) { $0 + $1.reduce(0) { $0 + ($1.fat ?? 0) } } / m
-        let proteinHits = entries.filter { $0.reduce(0) { $0 + ($1.protein ?? 0) } >= data.food.proteinGoal }.count
+        let goals = logged.map { planner.day($0.day)?.protein ?? data.food.proteinGoal }
+        let proteinHits = zip(entries, goals).filter { e, g in e.reduce(0) { $0 + ($1.protein ?? 0) } >= g }.count
+        let avgGoal = goals.isEmpty ? data.food.proteinGoal : goals.reduce(0, +) / Double(goals.count)
         let calib = data.calibration()
         let predicted = (avgIn - avgOut) * 7 / TBEnergyMath.kcalPerKg
         let actual = TBBodyStore.trendPerWeek(data.bodyStore.entries)
@@ -415,7 +426,7 @@ struct TBEnergyHistory: View {
             } else {
                 HStack(alignment: .top) {
                     TBStat(label: "Goal hit", value: "\(proteinHits)/\(logged.count)", sub: "days", color: .tbProteinC, size: 20)
-                    TBStat(label: "Avg protein", value: "\(tbFmt0(avgP)) g", sub: "goal \(tbFmt0(data.food.proteinGoal)) g", size: 20)
+                    TBStat(label: "Avg protein", value: "\(tbFmt0(avgP)) g", sub: "\(planner.isOn ? "avg goal" : "goal") \(tbFmt0(avgGoal)) g", size: 20)
                 }
                 HStack(alignment: .top) {
                     TBStat(label: "Avg carbs", value: "\(tbFmt0(avgC)) g", sub: "per day", color: .tbCarbsC, size: 20)
@@ -440,14 +451,19 @@ struct TBEnergyTile: View {
     var body: some View {
         let data = TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore)
         let t = data.today()
-        let left = TBEnergyMath.remaining(burn: data.targetBurn(t, calibration: data.calibration()),
-                                          eaten: t.inKcal ?? 0, deficit: TBEnergyTarget.deficit)
+        let burn = data.targetBurn(t, calibration: data.calibration())
+        // With day types on, today's own target and protein, and its letter on the card.
+        let planned = TBDayPlanner(data: data).day(t.day)
+        let deficit = planned?.displayDeficit(burn: burn) ?? TBEnergyTarget.deficit
+        let left = TBEnergyMath.remaining(burn: burn, eaten: t.inKcal ?? 0, deficit: deficit)
         let protein = food.entries(TBDay.todayDate(repo)).reduce(0) { $0 + ($1.protein ?? 0) }
         let known = t.projectedOutKcal > 0
         let balance = CaloriesBalance(
             inKcal: t.inKcal ?? 0, outKcal: t.source == .none ? nil : t.outKcal,
-            burnKcal: known ? data.targetBurn(t, calibration: data.calibration()) : nil,
-            deficit: TBEnergyTarget.deficit, proteinG: protein, proteinGoalG: food.proteinGoal)
+            burnKcal: known ? burn : nil,
+            deficit: deficit, proteinG: protein, proteinGoalG: planned?.protein ?? food.proteinGoal,
+            dayLetter: planned?.type.letter, dayTint: planned?.type.color,
+            fastingHours: planned?.isFast == true ? TBFasting.hours() : nil)
         NavigationLink {
             TBToolboxScreenHost(screen: .food)
                 .background(StrandPalette.surfaceBase.ignoresSafeArea())
@@ -460,7 +476,7 @@ struct TBEnergyTile: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .task(id: "\(t.day)|\(t.inKcal ?? 0)|\(Int(t.outKcal))|\(Int(left))|\(Int(protein))|\(repo.days.count)") {
+        .task(id: "\(t.day)|\(t.inKcal ?? 0)|\(Int(t.outKcal))|\(Int(left))|\(Int(protein))|\(repo.days.count)|\(planned?.type.rawValue ?? "")") {
             await TBAppleCalories.shared.refresh(repo)
             TBCaloriesWidgetPublisher.publish(data)
         }

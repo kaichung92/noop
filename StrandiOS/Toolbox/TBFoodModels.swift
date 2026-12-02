@@ -131,6 +131,9 @@ struct TBLogEntry: Codable, Hashable, Identifiable {
     var meal: TBMeal? = nil
     /// The breakdown of a grouped item (an AI-estimated meal logged as one line); nil for single foods.
     var parts: [TBLogPart]? = nil
+    /// When it was logged, for the fasting timer. Nil on items logged for an earlier day, and on items
+    /// logged before times were kept.
+    var time: Date? = nil
 
     var mealOrDefault: TBMeal { meal ?? .snack }
 

@@ -656,15 +656,25 @@ struct TBGoalPlanCard: View {
         let deficit = body_.planOverride ?? plan.deficit
         let protein = goalProtein
         let inUse = TBEnergyTarget.isFromGoal && abs(TBCalorieStore.shared.proteinGoal - protein) < 1
+        // With day types on: the base above, this week's average (what the scale sees) and the time to
+        // the goal at that average.
+        let week = weekAverage
+        let eta: Double? = {
+            guard let e = plan.etaWeeks else { return nil }
+            guard let week, deficit > 0, week > 0, plan.phase != .recomp, plan.phase != .maintain else { return e }
+            return e * deficit / week
+        }()
         VStack(alignment: .leading, spacing: 8) {
             tbCaps("Plan · \(plan.phase.title)").padding(.horizontal, 4)
             HStack(alignment: .top, spacing: 8) {
-                tile("Calories", deficit == 0 ? "At burn" : tbFmt0(abs(deficit)), .tbGold,
+                tile(week == nil ? "Calories" : "Base", deficit == 0 ? "At burn" : tbFmt0(abs(deficit)), .tbGold,
                      deficit == 0 ? "maintain" : deficit > 0 ? "under burn" : "over burn",
-                     typicalBurn.map { "≈ \(tbFmt0($0 - deficit))/day" })
-                tile("Protein", "\(tbFmt0(protein)) g", .tbProteinC, "per day", nil)
-                tile("Time", plan.etaWeeks.map(tbEtaText) ?? "—", .tbText,
-                     plan.phase == .recomp ? "muscle sets pace" : plan.phase == .maintain ? "hold steady" : "at a steady pace", nil)
+                     week.map { $0 >= 0 ? "week ≈ \(tbFmt0($0)) under" : "week ≈ \(tbFmt0(-$0)) over" } ?? typicalBurn.map { "≈ \(tbFmt0($0 - deficit))/day" })
+                tile("Protein", week == nil ? "\(tbFmt0(protein)) g" : "\(tbFmt0(proteinRange.low))–\(tbFmt0(proteinRange.high))", .tbProteinC,
+                     week == nil ? "per day" : "g, by day type", nil)
+                tile("Time", eta.map(tbEtaText) ?? "—", .tbText,
+                     plan.phase == .recomp ? "muscle sets pace" : plan.phase == .maintain ? "hold steady"
+                        : week == nil ? "at a steady pace" : "at this week's pace", nil)
             }
             if body_.planOverride != nil {
                 HStack {
@@ -706,6 +716,22 @@ struct TBGoalPlanCard: View {
     private var goalProtein: Double {
         if body_.planOverride != nil, let p = body_.reviews.last(where: { $0.applied == true })?.protein { return p }
         return plan.protein
+    }
+
+    /// This week's average kcal under burn across its day types, or nil when day types are off.
+    private var weekAverage: Double? {
+        guard let app = AppModel.shared else { return nil }
+        let data = TBEnergyData(repo: app.repo, profile: app.profile, food: TBCalorieStore.shared, bodyStore: body_)
+        return TBDayPlanner(data: data).weekAverageDeficit(data.todayKey())
+    }
+
+    /// The lowest and highest protein target across the day types in use.
+    private var proteinRange: (low: Double, high: Double) {
+        guard let app = AppModel.shared else { return (0, 0) }
+        let data = TBEnergyData(repo: app.repo, profile: app.profile, food: TBCalorieStore.shared, bodyStore: body_)
+        let planner = TBDayPlanner(data: data)
+        let values = [TBDayType.training, .rest, .holiday].map { planner.protein($0) }
+        return (values.min() ?? 0, values.max() ?? 0)
     }
 
     /// NOOP's average daily burn over the last 7 completed days, with the weight-trend correction.

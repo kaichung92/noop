@@ -41,8 +41,21 @@ enum TBCoachActions {
     Positive is a deficit (300 = eat 300 below burn); negative is a surplus (-200 = eat 200 above \
     burn). {"follow_goal": true} goes back to the body goal's own figure; {"follow_goal": false, \
     "kcal": number} sets it by hand and stops following the goal.
-    - set_protein: {"grams": number} the daily protein target.
+    - set_protein: {"grams": number} the daily protein target. With day types on, protein comes from \
+    each type's g/kg instead: use edit_day_type.
     - set_sugar: {"grams": number} the daily sugar limit.
+
+    Day types (each day's calories and macros follow its type; see the data for what each does)
+    - set_day_type: {"day_type": "training" | "rest" | "load" | "cheat" | "fast" | "holiday" | "auto", \
+    "date": d} or {"day_type": ..., "from": d, "to": d} for a run of days (a holiday, a multi-day fast). \
+    "auto" goes back to Training or Rest picked from the gym log and the usual week.
+    - edit_day_type: {"day_type": type, then any of "kcal_change" (kcal vs the base target for training \
+    and rest, vs maintenance for load and holiday), "protein_per_kg" (g per kg lean mass), "fat_percent" \
+    (share of calories from fat; carbs take the rest)}
+    - set_day_type_options: any of {"enabled": bool, "spread_cheat": bool (pay a cheat day back over the \
+    rest of its week), "use_effort": bool (high WHOOP effort counts as training), "fast_alerts": bool \
+    (notifications at fasting milestones), "pattern": "TTRTTRR" (the usual week Mon–Sun, T or R; "auto" \
+    to work it out from the gym log)}
 
     Body
     - set_goal: {"weight": kg, "fat": percent} the body goal; either or both.
@@ -257,6 +270,18 @@ struct TBCoachAction: Decodable {
     var mode: Flex?
     var nudge: Bool?
     var notify: Bool?
+    // Day types
+    var dayType: String?
+    var from: String?
+    var to: String?
+    var kcalChange: Double?
+    var proteinPerKg: Double?
+    var fatPercent: Double?
+    var enabled: Bool?
+    var spreadCheat: Bool?
+    var useEffort: Bool?
+    var fastAlerts: Bool?
+    var pattern: String?
 
     struct Food: Decodable {
         var name: String
@@ -329,6 +354,7 @@ struct TBCoachAction: Decodable {
     /// The type a block without one must be, from its fields. Weight without a date could be a goal or
     /// a weigh-in, so it stays unknown.
     private var inferredType: String? {
+        if dayType != nil { return kcalChange != nil || proteinPerKg != nil || fatPercent != nil ? "edit_day_type" : "set_day_type" }
         if exercise != nil && sets != nil { return "log_sets" }
         if exercise != nil && minutes != nil { return "log_cardio" }
         if grams != nil { return "set_protein" }
@@ -391,6 +417,21 @@ struct TBCoachAction: Decodable {
             return f(name) && (muscle != nil || repLow != nil || repHigh != nil || increment != nil)
                 && Self.within(repLow, 1...50) && Self.within(repHigh, 1...50) && Self.within(increment, 0...50)
         case "set_rest_timer": return (mode != nil || nudge != nil || notify != nil) && (mode == nil || restMode != nil)
+        case "set_day_type":
+            guard let t = dayType, t.lowercased() == "auto" || TBDayType(text: t) != nil else { return false }
+            if from != nil || to != nil {
+                guard let a = from.flatMap(TBDay.date), let b = (to ?? from).flatMap(TBDay.date), a <= b else { return false }
+                return b.timeIntervalSince(a) <= 120 * 86_400
+            }
+            return true
+        case "edit_day_type":
+            return dayType.flatMap(TBDayType.init(text:)) != nil && (kcalChange != nil || proteinPerKg != nil || fatPercent != nil)
+                && Self.within(kcalChange, -1_500...1_500) && Self.within(proteinPerKg, 0.5...4) && Self.within(fatPercent, 5...70)
+        case "set_day_type_options":
+            if let p = pattern, p.lowercased() != "auto" {
+                guard p.count == 7, p.uppercased().allSatisfy({ $0 == "T" || $0 == "R" }) else { return false }
+            }
+            return enabled != nil || spreadCheat != nil || useEffort != nil || fastAlerts != nil || pattern != nil
         default: return false
         }
     }
@@ -507,6 +548,9 @@ struct TBCoachAction: Decodable {
         case "set_protein":
             p.title = "Change protein target"
             p.rows.append(.init("Protein", from: tbFmt0(food.proteinGoal), to: "\(tbFmt0(grams ?? 0)) g a day"))
+            if TBDayTypeStore.shared.enabled && body.currentWeight != nil {
+                p.blocked = "Protein follows day types. Ask Coach to change a day type's protein instead."
+            }
         case "set_sugar":
             p.title = "Change sugar limit"
             p.rows.append(.init("Sugar", from: tbFmt0(food.sugarLimit), to: "under \(tbFmt0(grams ?? 0)) g a day"))
@@ -738,11 +782,85 @@ struct TBCoachAction: Decodable {
             if let m = restMode { p.rows.append(.init("Timer", from: applied ? nil : TBRestSettings.mode.title, to: m.title)) }
             if let v = nudge { p.rows.append(.init("Strap buzz", from: applied ? nil : (TBRestSettings.nudge ? "On" : "Off"), to: v ? "On" : "Off")) }
             if let v = notify { p.rows.append(.init("Notification", from: applied ? nil : (TBRestSettings.notify ? "On" : "Off"), to: v ? "On" : "Off")) }
+        case "set_day_type":
+            let store = TBDayTypeStore.shared
+            let type = dayType.flatMap(TBDayType.init(text:))
+            let today = TBDay.todayKey(AppModel.shared?.repo)
+            p.title = type == nil ? "Day type back to automatic" : "Set day type"
+            if let a = from {
+                let b = to ?? a
+                p.rows.append(.init("Days", to: a == b ? tbShortDay(a) : "\(tbShortDay(a)) – \(tbShortDay(b))"))
+            } else {
+                p.rows.append(.init("Day", to: dayLabel))
+                if !applied {
+                    let now = store.type(on: dayKey, today: today)
+                    p.rows.append(.init("Type", from: "\(now.type.title)\(now.auto ? " (auto)" : "")",
+                                        to: type?.title ?? "Automatic"))
+                } else { p.rows.append(.init("Type", to: type?.title ?? "Automatic")) }
+            }
+            if from != nil { p.rows.append(.init("Type", to: type.map { "\($0.letter) · \($0.title)" } ?? "Automatic")) }
+            if !store.enabled && !applied { p.rows.append(.init("Day types", from: "Off", to: "On")) }
+        case "edit_day_type":
+            guard let t = dayType.flatMap(TBDayType.init(text:)) else { break }
+            let s = TBDayTypeStore.shared.settings(t)
+            p.title = "Edit \(t.title) days"
+            if let v = kcalChange { p.rows.append(.init(t == .load || t == .holiday ? "Vs maintenance" : "Vs base",
+                                                        from: applied ? nil : tbSigned(s.kcalChange), to: "\(tbSigned(v)) kcal")) }
+            if let v = proteinPerKg { p.rows.append(.init("Protein", from: applied ? nil : String(format: "%.1f", s.proteinPerKg),
+                                                          to: String(format: "%.1f g/kg lean", v))) }
+            if let v = fatPercent { p.rows.append(.init("Fat", from: applied ? nil : "\(Int((s.fatShare * 100).rounded()))%",
+                                                        to: "\(Int(v.rounded()))% of calories")) }
+        case "set_day_type_options":
+            let store = TBDayTypeStore.shared
+            p.title = "Day type options"
+            func onOff(_ b: Bool) -> String { b ? "On" : "Off" }
+            if let v = enabled { p.rows.append(.init("Day types", from: applied ? nil : onOff(store.enabled), to: onOff(v))) }
+            if let v = spreadCheat { p.rows.append(.init("Pay back cheat days", from: applied ? nil : onOff(store.spreadCheat), to: onOff(v))) }
+            if let v = useEffort { p.rows.append(.init("Effort counts as training", from: applied ? nil : onOff(store.useEffort), to: onOff(v))) }
+            if let v = fastAlerts { p.rows.append(.init("Fasting notifications", from: applied ? nil : onOff(store.fastAlerts), to: onOff(v))) }
+            if let v = pattern {
+                p.rows.append(.init("Usual week", from: applied ? nil : store.weekPattern.map(\.letter).joined(),
+                                    to: v.lowercased() == "auto" ? "From gym log" : v.uppercased()))
+            }
         default:
             break
         }
+        if !applied && p.blocked == nil && isNoOp { p.blocked = "Already set. Nothing to change." }
         if applied { p.blocked = nil }
         return p
+    }
+
+    /// True when the change would leave everything as it is (Coach proposing the current value).
+    @MainActor private var isNoOp: Bool {
+        let food = TBCalorieStore.shared, gym = TBGymStore.shared, store = TBDayTypeStore.shared
+        func same(_ a: Double?, _ b: Double) -> Bool { a.map { abs($0 - b) < 0.5 } ?? true }
+        switch kind {
+        case "set_protein": return same(grams, food.proteinGoal)
+        case "set_sugar": return same(grams, food.sugarLimit)
+        case "set_weekly_target": return sessions == gym.weeklyTarget && gym.weeklyTargetSetting != 0
+        case "set_deficit":
+            if followGoal == true { return TBEnergyTarget.isFromGoal && TBBodyStore.shared.planOverride == nil }
+            if followGoal == false { return !TBEnergyTarget.fromGoal && same(kcal, TBEnergyTarget.manualDeficit) }
+            return same(kcal, TBEnergyTarget.deficit)
+        case "set_rest_timer":
+            return (restMode == nil || restMode == TBRestSettings.mode) && (nudge == nil || nudge == TBRestSettings.nudge)
+                && (notify == nil || notify == TBRestSettings.notify)
+        case "edit_day_type":
+            guard let t = dayType.flatMap(TBDayType.init(text:)) else { return false }
+            let s = store.settings(t)
+            return same(kcalChange, s.kcalChange) && (proteinPerKg.map { abs($0 - s.proteinPerKg) < 0.05 } ?? true)
+                && (fatPercent.map { abs($0 / 100 - s.fatShare) < 0.005 } ?? true)
+        case "set_day_type":
+            guard from == nil, store.enabled else { return false }
+            let type = dayType.flatMap(TBDayType.init(text:))
+            return store.assignments[dayKey] == type
+        case "set_day_type_options":
+            let pat = pattern.map { $0.lowercased() == "auto" ? nil : $0.uppercased() }
+            return (enabled == nil || enabled == store.enabled) && (spreadCheat == nil || spreadCheat == store.spreadCheat)
+                && (useEffort == nil || useEffort == store.useEffort) && (fastAlerts == nil || fastAlerts == store.fastAlerts)
+                && (pat == nil || pat! == store.pattern.map { $0.map(\.letter).joined() })
+        default: return false
+        }
     }
 
     private var cardioValues: [TBCardioField: Double] {
@@ -1010,6 +1128,35 @@ struct TBCoachAction: Decodable {
             let was = gym.customExercises
             gym.deleteExercise(e.name)
             return { gym.customExercises = was }
+        case "set_day_type":
+            let store = TBDayTypeStore.shared
+            let undo = Self.dayTypesSnapshot()
+            let type = dayType.flatMap(TBDayType.init(text:))
+            store.enabled = true
+            if let a = from { store.assign(type, from: a, to: to ?? a) } else { store.assignments[dayKey] = type }
+            return undo
+        case "edit_day_type":
+            guard let t = dayType.flatMap(TBDayType.init(text:)) else { return {} }
+            let store = TBDayTypeStore.shared
+            let undo = Self.dayTypesSnapshot()
+            var s = store.settings(t)
+            if let v = kcalChange { s.kcalChange = v }
+            if let v = proteinPerKg { s.proteinPerKg = v }
+            if let v = fatPercent { s.fatShare = v / 100 }
+            store.setSettings(s, for: t)
+            return undo
+        case "set_day_type_options":
+            let store = TBDayTypeStore.shared
+            let undo = Self.dayTypesSnapshot()
+            if let v = enabled { store.enabled = v }
+            if let v = spreadCheat { store.spreadCheat = v }
+            if let v = useEffort { store.useEffort = v }
+            if let v = fastAlerts { store.fastAlerts = v }
+            if let v = pattern {
+                store.pattern = v.lowercased() == "auto" ? nil
+                    : v.uppercased().map { $0 == "T" ? TBDayType.training : TBDayType.rest }
+            }
+            return undo
         case "set_rest_timer":
             let m = TBRestSettings.mode, n = TBRestSettings.nudge, o = TBRestSettings.notify
             if let v = restMode { TBRestSettings.mode = v }
@@ -1037,6 +1184,23 @@ struct TBCoachAction: Decodable {
             TBEnergyTarget.manualDeficit = manual
             body.planOverride = override
             food.proteinGoal = protein
+        }
+    }
+
+    /// Everything about day types, put back as it was.
+    @MainActor private static func dayTypesSnapshot() -> () -> Void {
+        let store = TBDayTypeStore.shared
+        let assignments = store.assignments, pattern = store.pattern, enabled = store.enabled
+        let spread = store.spreadCheat, effort = store.useEffort, alerts = store.fastAlerts
+        let settings = TBDayType.allCases.map { ($0, store.settings($0)) }
+        return {
+            store.assignments = assignments
+            store.pattern = pattern
+            store.enabled = enabled
+            store.spreadCheat = spread
+            store.useEffort = effort
+            store.fastAlerts = alerts
+            for (t, s) in settings { store.setSettings(s, for: t) }
         }
     }
 

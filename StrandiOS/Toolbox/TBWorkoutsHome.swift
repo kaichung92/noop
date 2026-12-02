@@ -197,15 +197,22 @@ struct TBWorkoutsHomeView: View {
                     let lifted = logs.contains { !$0.sets.isEmpty }
                     let cardio = !lifted && logs.contains { !$0.cardio.isEmpty }
                     let isToday = k == todayKey
+                    // The day's diet type (T, R, L, C, F, H), so this strip reads like the Food screen's week.
+                    let dayType: TBDayType? = TBDayTypeStore.shared.enabled
+                        ? TBDayTypeStore.shared.type(on: k, today: TBDay.todayKey()).type : nil
                     VStack(spacing: 4) {
                         Text(d.formatted(.dateTime.weekday(.narrow))).font(.caption2).foregroundColor(.tbMuted)
                         ZStack {
-                            Circle().fill(lifted ? Color.tbGold : cardio ? Self.cardioColor : Color.tbTrack)
+                            Circle().fill(lifted ? Color.tbGold : cardio ? Self.cardioColor
+                                          : dayType.map { $0.color.opacity(0.18) } ?? Color.tbTrack)
                             if lifted || cardio {
                                 Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(.tbOnGold)
+                            } else if let dayType {
+                                Text(dayType.letter).font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .foregroundColor(dayType.color)
                             }
                             if isToday && !(lifted || cardio) {
-                                Circle().strokeBorder(Color.tbGold, lineWidth: 1.2)
+                                Circle().strokeBorder(dayType?.color ?? Color.tbGold, lineWidth: 1.2)
                             }
                         }
                         .frame(width: 28, height: 28)
