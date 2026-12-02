@@ -129,6 +129,9 @@ final class TBDayTypeStore {
     var pattern: [TBDayType]? { didSet { save() } }
     /// A cheat day's extra comes off the rest of its week.
     var spreadCheat = true { didSet { save() } }
+    /// Training and Rest days share a weekly budget (the base deficit on each of them), so the week adds
+    /// up to the base target however many days are trained. Off: each type's change stands on its own.
+    var balanceWeek = true { didSet { save() } }
     /// A day with high WHOOP effort counts as a training day even without a gym session.
     var useEffort = false { didSet { save() } }
     /// Notifications at fasting milestones.
@@ -150,6 +153,8 @@ final class TBDayTypeStore {
         var spreadCheat: Bool
         var useEffort: Bool
         var fastAlerts: Bool
+        /// Optional: files written before the option existed don't have it (read as on).
+        var balanceWeek: Bool?
     }
 
     init() {
@@ -162,6 +167,7 @@ final class TBDayTypeStore {
             spreadCheat = s.spreadCheat
             useEffort = s.useEffort
             fastAlerts = s.fastAlerts
+            balanceWeek = s.balanceWeek ?? true
         }
         loading = false
     }
@@ -170,7 +176,8 @@ final class TBDayTypeStore {
         guard !loading else { return }
         let s = Snapshot(enabled: enabled, assignments: assignments,
                          settings: Dictionary(uniqueKeysWithValues: custom.map { ($0.key.rawValue, $0.value) }),
-                         pattern: pattern, spreadCheat: spreadCheat, useEffort: useEffort, fastAlerts: fastAlerts)
+                         pattern: pattern, spreadCheat: spreadCheat, useEffort: useEffort, fastAlerts: fastAlerts,
+                         balanceWeek: balanceWeek)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.fileURL, options: .atomic) }
     }
 
@@ -288,12 +295,22 @@ struct TBDayPlanner {
     let known: [String: TBEnergyDay]
     /// The weight-trend correction, worked out once and only when a cheat day needs paying back.
     private let calibration: TBCalibration?
+    /// The usual week, worked out once (it reads four weeks of the gym log).
+    private let usualWeek: [TBDayType]
+    /// Day types and balanced deficits already worked out for this planner.
+    private let memo = Memo()
+
+    private final class Memo {
+        var types: [String: TBDayType] = [:]
+        var shares: [String: Double] = [:]
+    }
 
     init(data: TBEnergyData, known: [String: TBEnergyDay] = [:]) {
         self.data = data
         self.known = known
         let store = TBDayTypeStore.shared
         calibration = store.enabled && store.spreadCheat && store.assignments.values.contains(.cheat) ? data.calibration() : nil
+        usualWeek = store.weekPattern
     }
 
     var store: TBDayTypeStore { .shared }
@@ -332,7 +349,8 @@ struct TBDayPlanner {
         let base = TBEnergyTarget.deficit
         var deficit: Double?
         switch type {
-        case .training, .rest: deficit = base - s.kcalChange
+        case .training, .rest:
+            deficit = store.balanceWeek ? balancedDeficit(key, as: type, base: base, today: today) : base - s.kcalChange
         case .load, .holiday: deficit = -s.kcalChange
         case .cheat, .fast: deficit = nil
         }
@@ -343,6 +361,65 @@ struct TBDayPlanner {
         }
         return TBPlannedDay(key: key, type: type, auto: auto, deficit: deficit, cheatPayback: payback,
                             protein: protein(type), fatShare: s.fatShare)
+    }
+
+    // ── The weekly budget ──
+
+    /// A day's type as it stands now: set by hand, a logged or planned session, else the usual week.
+    private func currentType(_ key: String, today: String) -> TBDayType {
+        if let t = memo.types[key] { return t }
+        let t: TBDayType
+        if let a = store.assignments[key] {
+            t = a
+        } else if key < today || (TBGymStore.shared.workouts[key] ?? []).isEmpty == false || store.useEffort {
+            t = store.type(on: key, today: today).type
+        } else {
+            t = TBDay.date(key).map { usualWeek[TBDayTypeStore.weekdayIndex($0)] } ?? .rest
+        }
+        memo.types[key] = t
+        return t
+    }
+
+    /// The type a later day was expected to be when an earlier, past day's share was set: set by hand,
+    /// else the usual week. Hindsight (a session logged after) does not rewrite a past day's target.
+    private func expectedType(_ key: String) -> TBDayType {
+        if let a = store.assignments[key] { return a }
+        return TBDay.date(key).map { usualWeek[TBDayTypeStore.weekdayIndex($0)] } ?? .rest
+    }
+
+    /// A Training or Rest day's deficit under the weekly budget. The budget is the base deficit on every
+    /// Training and Rest day of the week (Monday to Sunday). Days already passed keep the share they were
+    /// given; the day in question and the days after it share what is left, each moved from its type's
+    /// own change by the same amount, at most 400 kcal either way. So training one more day than usual
+    /// is paid for by the days left in the week, and a week always aims at the base deficit.
+    private func balancedDeficit(_ key: String, as type: TBDayType, base: Double, today: String) -> Double {
+        let week = Self.weekKeys(key)
+        guard let target = week.firstIndex(of: key) else { return base - store.settings(type).kcalChange }
+        var shares: [Double?] = Array(repeating: nil, count: 7)
+        for i in 0...target {
+            let k = week[i]
+            let isTarget = i == target
+            let own = isTarget ? type : currentType(k, today: today)
+            guard own.isAutomatic else { continue }
+            if !isTarget, let done = memo.shares["\(k)|\(base)"] { shares[i] = done; continue }
+            // The week as it looked from this day: earlier days as they turned out, this day as it is, later
+            // days as expected then (now, for today and after; the usual week, for a day already past).
+            let types: [TBDayType] = week.enumerated().map { j, d in
+                if j == i { return own }
+                if j < i { return currentType(d, today: today) }
+                return k >= today ? currentType(d, today: today) : expectedType(d)
+            }
+            let balanced = types.indices.filter { types[$0].isAutomatic }
+            let spent = balanced.filter { $0 < i }.reduce(0.0) { $0 + (shares[$1] ?? base) }
+            let left = balanced.filter { $0 >= i }
+            let plain = left.reduce(0.0) { $0 + base - store.settings(types[$1]).kcalChange }
+            let shift = left.isEmpty ? 0 : (base * Double(balanced.count) - spent - plain) / Double(left.count)
+            let share = base - store.settings(own).kcalChange + min(max(shift, -400), 400)
+            shares[i] = share
+            // Only the day's real type is kept for later days to build on, not a "what if" preview.
+            if !isTarget || type == currentType(k, today: today) { memo.shares["\(k)|\(base)"] = share }
+        }
+        return shares[target] ?? base - store.settings(type).kcalChange
     }
 
     /// Monday…Sunday keys of the week holding `key`.
@@ -526,6 +603,7 @@ struct TBDayTypeSettingsView: View {
                 if store.enabled {
                     patternSection
                     ForEach(TBDayType.allCases) { t in typeSection(t) }
+                    weekSection
                     Section("Options") {
                         Toggle("Spread cheat days over the week", isOn: $store.spreadCheat)
                         Toggle("High WHOOP effort counts as training", isOn: $store.useEffort)
@@ -536,6 +614,45 @@ struct TBDayTypeSettingsView: View {
             .navigationTitle("Day types")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+
+    /// This week's Training and Rest targets and what they add up to, so the cycling can be checked
+    /// against the base deficit.
+    @ViewBuilder
+    private var weekSection: some View {
+        Section {
+            Toggle("Balance the week", isOn: $store.balanceWeek)
+            if let app = AppModel.shared {
+                let data = TBEnergyData(repo: app.repo, profile: app.profile, food: .shared, bodyStore: .shared)
+                let planner = TBDayPlanner(data: data)
+                let keys = TBDayPlanner.weekKeys(data.todayKey())
+                let days = keys.compactMap { planner.day($0) }
+                let names = ["M", "T", "W", "T", "F", "S", "S"]
+                HStack(spacing: 4) {
+                    ForEach(Array(days.enumerated()), id: \.offset) { i, d in
+                        VStack(spacing: 3) {
+                            Text(names[i]).font(.caption2).foregroundColor(.tbMuted)
+                            TBDayTypeBadge(type: d.type, size: 26)
+                            Text(d.deficit.map { tbSigned(-$0) } ?? "–")
+                                .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                                .foregroundColor(.tbText).lineLimit(1).minimumScaleFactor(0.6)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                let counted = days.filter { $0.type.isAutomatic }
+                let total = counted.reduce(0) { $0 + ($1.deficit ?? 0) - $1.cheatPayback }
+                let goal = TBEnergyTarget.deficit * Double(counted.count)
+                Text("Training and Rest days: \(tbFmt0(total)) kcal under burn this week · aim \(tbFmt0(goal))")
+                    .font(.footnote).monospacedDigit().foregroundColor(.tbMuted)
+            }
+        } header: {
+            Text("This week")
+        } footer: {
+            Text(store.balanceWeek
+                 ? "Training and Rest days share your deficit for the week: each day moves by its type, then they all shift together so the week adds up. Days already past keep their target. Kcal under burn below each day (negative = under)."
+                 : "Each Training and Rest day is your deficit plus its own change, so the week adds up to whatever the mix of days gives.")
         }
     }
 

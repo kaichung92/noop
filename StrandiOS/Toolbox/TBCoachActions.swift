@@ -60,7 +60,8 @@ enum TBCoachActions {
     and rest, vs maintenance for load and holiday), "protein_per_kg" (g per kg lean mass), "fat_percent" \
     (share of calories from fat; carbs take the rest)}
     - set_day_type_options: any of {"enabled": bool, "spread_cheat": bool (pay a cheat day back over the \
-    rest of its week), "use_effort": bool (high WHOOP effort counts as training), "fast_alerts": bool \
+    rest of its week), "balance_week": bool (Training and Rest days share the week's deficit so the \
+    week adds up to the base target; each day's figure in the data already includes it), "use_effort": bool (high WHOOP effort counts as training), "fast_alerts": bool \
     (notifications at fasting milestones), "pattern": "TTRTTRR" (the usual week Mon–Sun, T or R; "auto" \
     to work it out from the gym log)}
 
@@ -306,6 +307,7 @@ struct TBCoachAction: Decodable {
     var fatPercent: Double?
     var enabled: Bool?
     var spreadCheat: Bool?
+    var balanceWeek: Bool?
     var useEffort: Bool?
     var fastAlerts: Bool?
     var pattern: String?
@@ -458,7 +460,8 @@ struct TBCoachAction: Decodable {
             if let p = pattern, p.lowercased() != "auto" {
                 guard p.count == 7, p.uppercased().allSatisfy({ $0 == "T" || $0 == "R" }) else { return false }
             }
-            return enabled != nil || spreadCheat != nil || useEffort != nil || fastAlerts != nil || pattern != nil
+            return enabled != nil || spreadCheat != nil || balanceWeek != nil || useEffort != nil || fastAlerts != nil
+                || pattern != nil
         default: return false
         }
     }
@@ -853,6 +856,7 @@ struct TBCoachAction: Decodable {
             func onOff(_ b: Bool) -> String { b ? "On" : "Off" }
             if let v = enabled { p.rows.append(.init("Day types", from: applied ? nil : onOff(store.enabled), to: onOff(v))) }
             if let v = spreadCheat { p.rows.append(.init("Pay back cheat days", from: applied ? nil : onOff(store.spreadCheat), to: onOff(v))) }
+            if let v = balanceWeek { p.rows.append(.init("Balance the week", from: applied ? nil : onOff(store.balanceWeek), to: onOff(v))) }
             if let v = useEffort { p.rows.append(.init("Effort counts as training", from: applied ? nil : onOff(store.useEffort), to: onOff(v))) }
             if let v = fastAlerts { p.rows.append(.init("Fasting notifications", from: applied ? nil : onOff(store.fastAlerts), to: onOff(v))) }
             if let v = pattern {
@@ -894,6 +898,7 @@ struct TBCoachAction: Decodable {
         case "set_day_type_options":
             let pat = pattern.map { $0.lowercased() == "auto" ? nil : $0.uppercased() }
             return (enabled == nil || enabled == store.enabled) && (spreadCheat == nil || spreadCheat == store.spreadCheat)
+                && (balanceWeek == nil || balanceWeek == store.balanceWeek)
                 && (useEffort == nil || useEffort == store.useEffort) && (fastAlerts == nil || fastAlerts == store.fastAlerts)
                 && (pat == nil || pat! == store.pattern.map { $0.map(\.letter).joined() })
         default: return false
@@ -1188,6 +1193,7 @@ struct TBCoachAction: Decodable {
             let undo = Self.dayTypesSnapshot()
             if let v = enabled { store.enabled = v }
             if let v = spreadCheat { store.spreadCheat = v }
+            if let v = balanceWeek { store.balanceWeek = v }
             if let v = useEffort { store.useEffort = v }
             if let v = fastAlerts { store.fastAlerts = v }
             if let v = pattern {
@@ -1229,13 +1235,14 @@ struct TBCoachAction: Decodable {
     @MainActor private static func dayTypesSnapshot() -> () -> Void {
         let store = TBDayTypeStore.shared
         let assignments = store.assignments, pattern = store.pattern, enabled = store.enabled
-        let spread = store.spreadCheat, effort = store.useEffort, alerts = store.fastAlerts
+        let spread = store.spreadCheat, effort = store.useEffort, alerts = store.fastAlerts, balance = store.balanceWeek
         let settings = TBDayType.allCases.map { ($0, store.settings($0)) }
         return {
             store.assignments = assignments
             store.pattern = pattern
             store.enabled = enabled
             store.spreadCheat = spread
+            store.balanceWeek = balance
             store.useEffort = effort
             store.fastAlerts = alerts
             for (t, s) in settings { store.setSettings(s, for: t) }
