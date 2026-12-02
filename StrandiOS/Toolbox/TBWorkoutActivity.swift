@@ -1,0 +1,90 @@
+import Foundation
+import ActivityKit
+
+/// Toolbox (fork): the gym log's session on the Lock Screen, in Notification Center and in the Dynamic
+/// Island. It rides NOOP's own Lift Log banner (`LiftActivityAttributes`, `LiftLiveActivityController`):
+/// when no Lift Log session is running, the app shows this one instead, with the exercise you're on, the
+/// set, the rest counting down to the end of its window (0:00 once heart rate says you're ready), what's
+/// next, and the heart rate. The banner's clocks tick on their own; the app pushes only when something
+/// changes, and the gym log posts `changed` whenever it does.
+@MainActor
+enum TBWorkoutActivity {
+    /// Posted when anything the banner shows may have changed: a set, an exercise, the rest, the session.
+    nonisolated static let changed = Notification.Name("toolbox.workout.changed")
+
+    nonisolated static func post() { NotificationCenter.default.post(name: changed, object: nil) }
+
+    private static let hrBannerOffKey = "toolbox.liveActivity.hrOff.v1"
+
+    /// Once: turns off NOOP's everyday heart-rate banner, which this fork replaces with the workout one.
+    /// The switch stays in Settings for anyone who wants it back.
+    static func turnOffHeartRateBannerOnce() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: hrBannerOffKey) else { return }
+        d.set(false, forKey: UnitPrefs.liveActivityKey)
+        d.set(true, forKey: hrBannerOffKey)
+    }
+
+    /// The banner for today's gym session, or nil when none is running.
+    static func state(bpm: Int?, now: Date = Date()) -> LiftActivityAttributes.ContentState? {
+        let today = TBGymStore.key(now)
+        guard TBSessionTimer.running(today, now: now) else { return nil }
+        let gym = TBGymStore.shared
+        let logs = gym.workout(now)
+        let finished = TBGymFinished.get(today)
+        func done(_ l: TBExerciseLog) -> Bool { finished.contains(l.name) || TBGymFinished.reachedTarget(l) }
+        let doneCount = logs.filter(done).count
+        let current = logs.first { !done($0) }
+        let rest = TBRestCoach.shared.rest
+        let restStart = TBRestTimer.startedAt(now: now)
+        let resting = restStart != nil
+
+        let exercise: String
+        let status: String
+        var detail: String?
+        if let current {
+            let def = gym.exercise(current.name)
+            exercise = current.name
+            if def.isCardio {
+                status = "Cardio"
+                detail = current.cardio.isEmpty ? current.target.map { "\($0) min planned" } : TBGymStore.cardioText(current.cardio)
+            } else {
+                let n = current.sets.count
+                if resting {
+                    status = rest?.doneAt != nil ? "Ready for set \(n + 1)" : "Resting after set \(max(n, 1))"
+                } else {
+                    status = current.target.map { "Set \(n + 1) of \($0)" } ?? "Set \(n + 1)"
+                }
+                detail = current.sets.last.map { "\(TBGymStore.kg($0.weight)) × \($0.reps)" }
+            }
+        } else {
+            exercise = logs.isEmpty ? "Workout" : "All exercises done"
+            status = "\(doneCount) of \(logs.count) done"
+        }
+
+        let next: String
+        if let current, let i = logs.firstIndex(where: { $0.name == current.name }),
+           let after = (Array(logs[(i + 1)...]) + Array(logs[..<i])).first(where: { $0.name != current.name && !done($0) }) {
+            next = "Next: \(after.name) · \(doneCount) of \(logs.count) done"
+        } else {
+            next = logs.isEmpty ? "" : "\(doneCount) of \(logs.count) done"
+        }
+
+        // Resting: count down to the end of the rest window, or 0:00 once the rest is over. Working: count
+        // up from the session's start.
+        let stageStart = resting ? (restStart ?? now) : (TBSessionTimer.startDate(today) ?? now)
+        var restEnds: Date?
+        if resting, let start = restStart {
+            if let r = rest, let doneAt = r.doneAt {
+                restEnds = min(doneAt, start)   // a range wholly in the past reads 0:00
+            } else if let r = rest, r.maxRest > 0 {
+                restEnds = start.addingTimeInterval(r.maxRest)
+            } else if let s = TBRestSettings.mode.seconds {
+                restEnds = start.addingTimeInterval(s)
+            }
+        }
+        return LiftActivityAttributes.ContentState(
+            isResting: resting, exercise: exercise, status: status, detail: detail, bpm: bpm, next: next,
+            stageStartedAt: stageStart, restEndsAt: restEnds)
+    }
+}

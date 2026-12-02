@@ -183,7 +183,14 @@ final class TBRestCoach {
 
     struct Sample: Equatable { let at: Date; let bpm: Int }
 
-    private(set) var rest: Rest?
+    private(set) var rest: Rest? {
+        didSet {
+            // The Lock Screen banner follows a rest starting, restarting, ending or turning ready.
+            if (oldValue == nil) != (rest == nil) || oldValue?.start != rest?.start || oldValue?.doneAt != rest?.doneAt {
+                TBWorkoutActivity.post()
+            }
+        }
+    }
     /// Readings from the last two hours.
     private(set) var samples: [Sample] = []
 

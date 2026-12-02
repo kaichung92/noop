@@ -393,7 +393,7 @@ final class TBGymStore {
     }
 
     var customExercises: [TBExerciseDef] = [] { didSet { save() } }
-    var workouts: [String: [TBExerciseLog]] = [:] { didSet { save() } }
+    var workouts: [String: [TBExerciseLog]] = [:] { didSet { save(); TBWorkoutActivity.post() } }
     var activePlanID: String? = nil { didSet { save() } }
     var planLastDay: Int = -1 { didSet { save() } }
     /// Plans saved from a day's workout ("Save as plan").
@@ -738,6 +738,7 @@ enum TBGymFinished {
     static func set(_ names: Set<String>, _ date: String) {
         if names.isEmpty { UserDefaults.standard.removeObject(forKey: key(date)) }
         else { UserDefaults.standard.set(names.sorted(), forKey: key(date)) }
+        TBWorkoutActivity.post()
     }
 
     /// Whether `l` has reached its planned sets (weights) or minutes (cardio, or any entry without a plan).
@@ -796,6 +797,7 @@ enum TBSessionTimer {
 
     private static func write(_ date: String, _ s: Session) {
         if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: key(date)) }
+        TBWorkoutActivity.post()
     }
 
     /// Something was logged now: keeps a running session going, or starts a new one. A session that was
@@ -824,6 +826,7 @@ enum TBSessionTimer {
     /// Drops the day's session: no timer, nothing to finish. Logged sets are untouched.
     static func discard(_ date: String) {
         UserDefaults.standard.removeObject(forKey: key(date))
+        TBWorkoutActivity.post()
     }
 
     static func finish(_ date: String) {

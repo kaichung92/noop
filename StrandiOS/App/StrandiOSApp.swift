@@ -55,6 +55,8 @@ struct StrandiOSApp: App {
         // Toolbox (fork): food / gym / body data rides NOOP's full backup.
         TBBackupHook.register()
         TBCoachHook.register()
+        // Toolbox (fork): the gym session banner replaces the everyday heart-rate one (switch stays in Settings).
+        TBWorkoutActivity.turnOffHeartRateBannerOnce()
         // #1008: pin the pre-change Overnight-only default for existing installs before
         // anything reads it. Idempotent; a no-op on fresh installs and after the first launch.
         PuffinExperiment.migrateContinuousHrvOvernightDefault()
@@ -259,6 +261,9 @@ struct StrandiOSApp: App {
                 // what is worth pushing, and the banner's clocks tick on their own. A strap step is pushed
                 // at once, with its light-up alert, below.
                 .onReceive(liftSession.changesSettled) { _ in pushLiftActivity() }
+                // Fork: the Toolbox gym log's session drives the same banner when it changes.
+                .onReceive(NotificationCenter.default.publisher(for: TBWorkoutActivity.changed)
+                    .debounce(for: .milliseconds(300), scheduler: RunLoop.main)) { _ in pushLiftActivity() }
                 // A strap double-tap lights the Lock Screen on the step it took.
                 .onReceive(liftSession.strapStepTaken) { _ in pushLiftActivity(alert: true) }
                 // #911/#759: republish the Home/Lock-Screen widget whenever the dashboard caches actually
@@ -434,7 +439,9 @@ struct StrandiOSApp: App {
     private func pushLiftActivity(alert: Bool = false) {
         let system = UnitSystem(rawValue: unitSystemRaw) ?? .metric
         guard let p = liftSession.presentation(system: system) else {
-            liftActivity.update(state: nil)
+            // Fork: with no Lift Log session, the Toolbox gym log's session takes the banner (nil ends it).
+            liftActivity.update(state: TBWorkoutActivity.state(
+                bpm: model.live.connected ? (model.bpm ?? model.live.heartRate) : nil))
             return
         }
         let lightUp = liftActivity.update(
