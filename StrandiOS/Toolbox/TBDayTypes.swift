@@ -390,8 +390,9 @@ struct TBDayPlanner {
     /// A Training or Rest day's deficit under the weekly budget. The budget is the base deficit on every
     /// Training and Rest day of the week (Monday to Sunday). Days already passed keep the share they were
     /// given; the day in question and the days after it share what is left, each moved from its type's
-    /// own change by the same amount, at most 400 kcal either way. So training one more day than usual
-    /// is paid for by the days left in the week, and a week always aims at the base deficit.
+    /// own change by the same amount, at most 400 kcal either way, and never into a surplus while the base
+    /// is a deficit. So training one more day than usual is paid for by the days left in the week, and a
+    /// week always aims at the base deficit.
     private func balancedDeficit(_ key: String, as type: TBDayType, base: Double, today: String) -> Double {
         let week = Self.weekKeys(key)
         guard let target = week.firstIndex(of: key) else { return base - store.settings(type).kcalChange }
@@ -414,7 +415,9 @@ struct TBDayPlanner {
             let left = balanced.filter { $0 >= i }
             let plain = left.reduce(0.0) { $0 + base - store.settings(types[$1]).kcalChange }
             let shift = left.isEmpty ? 0 : (base * Double(balanced.count) - spent - plain) / Double(left.count)
-            let share = base - store.settings(own).kcalChange + min(max(shift, -400), 400)
+            var share = base - store.settings(own).kcalChange + min(max(shift, -400), 400)
+            // While cutting, no Training or Rest day becomes a surplus; the days after it make up the rest.
+            if base >= 0 { share = max(share, 0) }
             shares[i] = share
             // Only the day's real type is kept for later days to build on, not a "what if" preview.
             if !isTarget || type == currentType(k, today: today) { memo.shares["\(k)|\(base)"] = share }
