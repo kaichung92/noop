@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import StrandDesign
 
-/// Toolbox (fork): the Coach button's look, a dark glass circle with mint light breathing from behind
+/// Toolbox (fork): the Coach button's look, a dark circle (no rim) with mint light breathing from behind
 /// the sparkle. It is drawn INTO the tab bar's own Coach circle (see `TBCoachGlowInstaller`), so it
 /// moves and shrinks with the native bar and the bar still handles the taps.
 struct TBCoachGlowButton: View {
@@ -23,7 +23,6 @@ struct TBCoachGlowButton: View {
                     .blur(radius: d * 0.16)
                     .scaleEffect(steady ? 1 : (breathe ? 1.1 : 0.72))
                     .opacity(steady ? 0.7 : (breathe ? 0.85 : 0.3))
-                Circle().strokeBorder(StrandPalette.accent.opacity(selected ? 0.9 : 0.5), lineWidth: 1)
                 Image(systemName: "sparkles")
                     .font(.system(size: d * 0.4, weight: .semibold))
                     .foregroundStyle(selected ? StrandPalette.accent : StrandPalette.textPrimary)
