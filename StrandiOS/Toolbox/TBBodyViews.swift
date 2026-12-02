@@ -72,7 +72,7 @@ struct TBBodyView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 72)  // room for the + button
+            .padding(.bottom, 72 + TBTabBarSpace.bottom)  // room for the + button
         }
         .background(Color.tbBg)
         .overlay(alignment: .bottomTrailing) {
@@ -85,7 +85,7 @@ struct TBBodyView: View {
                     .shadow(color: Color.tbBg.opacity(0.5), radius: 8, y: 4)
             }
             .padding(.trailing, 20)
-            .padding(.bottom, 16)
+            .padding(.bottom, 16 + TBTabBarSpace.bottom)
             .accessibilityLabel("Log weigh-in")
         }
         .navigationTitle("Body")

@@ -275,6 +275,15 @@ struct TBCoachGlowInstaller: UIViewRepresentable {
 
 // MARK: - The app's own tab bar
 
+/// How far floating buttons sit above the bottom so the app's own tab bar (iOS 18+) doesn't cover them.
+/// That bar floats over the screens without reserving space; on iOS 17 the system bar reserves its own.
+enum TBTabBarSpace {
+    static var bottom: CGFloat {
+        if #available(iOS 18.0, *) { return NoopMetrics.tabBarClearance }
+        return 0
+    }
+}
+
 /// Screens that want the tab bar out of the way (the gym log) say so here, by name, while they show.
 @MainActor
 @Observable

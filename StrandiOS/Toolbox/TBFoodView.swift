@@ -98,7 +98,7 @@ struct TBFoodView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.tbBg)
-        .contentMargins(.bottom, 88, for: .scrollContent)  // room for the + button
+        .contentMargins(.bottom, 88 + TBTabBarSpace.bottom, for: .scrollContent)  // room for the + button
         .overlay(alignment: .bottomTrailing) { addButton }
         .navigationTitle("Calories")
         .toolbar {
@@ -290,7 +290,7 @@ struct TBFoodView: View {
                 .shadow(color: Color.tbBg.opacity(0.5), radius: 8, y: 4)
         }
         .padding(.trailing, 20)
-        .padding(.bottom, 16)
+        .padding(.bottom, 16 + TBTabBarSpace.bottom)
         .accessibilityLabel("Add food")
     }
 
