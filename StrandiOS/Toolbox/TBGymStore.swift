@@ -811,6 +811,14 @@ enum TBSessionTimer {
         }
     }
 
+    /// When the day's session ended: when it was finished, or its last activity once it went idle. Nil
+    /// while it is still running (or when there was none).
+    static func endDate(_ date: String, now: Date = Date()) -> Date? {
+        guard let s = read(date) else { return nil }
+        if let e = s.end { return Date(timeIntervalSince1970: e) }
+        return now.timeIntervalSince1970 - s.last < idle ? nil : Date(timeIntervalSince1970: s.last)
+    }
+
     /// When the day's session started, finished or not; nil when there was none.
     static func startDate(_ date: String) -> Date? {
         read(date).map { Date(timeIntervalSince1970: $0.start) }
