@@ -359,6 +359,10 @@ struct TBAIEstimateView: View {
     @State private var showSettings = false
     @State private var showCamera = false
     @State private var openedCamera = false
+    /// The text field being typed in, so the keyboard can be put away.
+    @FocusState private var typing: Field?
+
+    enum Field { case description, correction }
 
     private static let maxPhotos = 4
 
@@ -366,6 +370,7 @@ struct TBAIEstimateView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             Form {
                 if !hasKey {
                     Section {
@@ -408,6 +413,7 @@ struct TBAIEstimateView: View {
                     TextField("Describe it (optional), e.g. chicken rice, extra chicken, less rice",
                               text: $description, axis: .vertical)
                         .lineLimit(2...5)
+                        .focused($typing, equals: .description)
                 } header: { Text("Meal") }
                 .listRowBackground(Color.tbCard)
 
@@ -448,10 +454,22 @@ struct TBAIEstimateView: View {
                         Picker("Meal", selection: $meal) {
                             ForEach(TBMeal.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
                         }
-                    } footer: {
-                        if showBreakdown, !result.notes.isEmpty { Text(result.notes) }
                     }
                     .listRowBackground(Color.tbCard)
+                    .id("result")
+
+                    // What the AI said: its assumptions about portions and what it couldn't see.
+                    if !result.notes.isEmpty {
+                        Section {
+                            Label {
+                                Text(result.notes).font(.subheadline).foregroundColor(.tbText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } icon: {
+                                Image(systemName: "sparkles").foregroundColor(.tbGold)
+                            }
+                        } header: { Text("AI notes") }
+                        .listRowBackground(Color.tbCard)
+                    }
 
                     Section {
                         ForEach(Array(corrections.enumerated()), id: \.offset) { _, c in
@@ -459,6 +477,7 @@ struct TBAIEstimateView: View {
                         }
                         TextField("e.g. only half the rice, no topping", text: $correction, axis: .vertical)
                             .lineLimit(1...3)
+                            .focused($typing, equals: .correction)
                         Button {
                             let c = correction.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !c.isEmpty else { return }
@@ -477,6 +496,14 @@ struct TBAIEstimateView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color.tbBg)
+            // Swipe the form down to put the keyboard away; the keyboard's Done does it too.
+            .scrollDismissesKeyboard(.interactively)
+            // When an estimate lands, bring it into view.
+            .onChange(of: running) { _, now in
+                guard !now, result != nil else { return }
+                withAnimation { proxy.scrollTo("result", anchor: .top) }
+            }
+            }
             .navigationTitle("AI estimate")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -484,6 +511,10 @@ struct TBAIEstimateView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add to log") { addToLog() }
                         .disabled(result == nil || included.isEmpty)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { typing = nil }.fontWeight(.semibold)
                 }
             }
             .sheet(isPresented: $showSettings) { TBAISettingsView() }
@@ -562,6 +593,7 @@ struct TBAIEstimateView: View {
         guard let key = TBAPIKeyStore.effectiveKey else { showSettings = true; return }
         error = nil
         running = true
+        typing = nil
         let shots = images
         let desc = description
         let model = TBAISettings.model
