@@ -5,8 +5,8 @@ import StrandDesign
 /// Heart rate for the whole session on the gym log: the live reading and its zone, the session's average
 /// and max, and the session from its first set to now as a line, with a dot at each set's peak. The line
 /// is the strap's stored heart rate since the session started (so it survives the app closing), joined
-/// to the live readings for the last stretch. Before a session it shows the last half hour. Hidden until
-/// there is heart rate to show.
+/// to the live readings for the last stretch. Before a session it shows the last half hour. Always shown
+/// on today's log; with no heart rate yet the chart area says so, rather than the card vanishing.
 struct TBGymHeartStrip: View {
     let dayKey: String
 
@@ -24,8 +24,7 @@ struct TBGymHeartStrip: View {
             let points = Self.downsample(merged(since: start), to: 300)
             let marks = setMarks(since: start)
             let stats = Self.stats(points)
-            if hr != nil || points.count >= 2 {
-                VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "heart.fill").font(.subheadline).foregroundColor(Self.heartColor)
                         Text(hr.map(String.init) ?? "—").font(.system(size: 24, weight: .bold)).monospacedDigit()
@@ -66,17 +65,24 @@ struct TBGymHeartStrip: View {
                         }
                         .chartYScale(domain: .automatic(includesZero: false))
                         .frame(height: 110)
-                        Text(sessionStart == nil ? "Last 30 minutes · the session starts with your first set"
-                                                 : "Whole session · dots are your sets")
-                            .font(.caption2).foregroundColor(.tbMuted)
+                    } else {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.tbTrack.opacity(0.5))
+                            .frame(height: 110)
+                            .overlay {
+                                VStack(spacing: 4) {
+                                    Image(systemName: "waveform.path.ecg").font(.title3).foregroundColor(.tbMuted)
+                                    Text(hr == nil ? "Waiting for heart rate from the strap" : "Building the graph…")
+                                        .font(.caption).foregroundColor(.tbMuted)
+                                }
+                            }
                     }
-                    if hr == nil {
-                        Text("Waiting for heart rate from the strap").font(.caption).foregroundColor(.tbMuted)
-                    }
+                    Text(sessionStart == nil ? "Last 30 minutes · the session starts with your first set"
+                                             : "Whole session · dots are your sets")
+                        .font(.caption2).foregroundColor(.tbMuted)
                 }
                 .padding(14)
                 .background(NoopPanelSurface(cornerRadius: 20))
-            }
         }
         .task(id: dayKey) {
             while !Task.isCancelled {
