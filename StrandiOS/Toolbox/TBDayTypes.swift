@@ -555,7 +555,13 @@ struct TBDayTypeChip: View {
             Button {
                 store.assignments[key] = nil
             } label: {
-                Label("Automatic", systemImage: planned.auto ? "checkmark" : "wand.and.stars")
+                // Whether the day was picked for you lives here, not on the chip.
+                Label {
+                    Text("Automatic")
+                    Text(planned.auto ? "Picked for you: \(planned.type.title)" : "Let the app pick again")
+                } icon: {
+                    Image(systemName: planned.auto ? "checkmark" : "arrow.uturn.backward")
+                }
             }
             Divider()
             ForEach(TBDayType.allCases) { t in
@@ -577,9 +583,6 @@ struct TBDayTypeChip: View {
             HStack(spacing: 7) {
                 TBDayTypeBadge(type: planned.type, size: 22)
                 Image(systemName: planned.type.icon).font(.system(size: 13, weight: .semibold)).foregroundColor(planned.type.color)
-                if planned.auto {
-                    Image(systemName: "wand.and.stars").font(.system(size: 11)).foregroundColor(.tbMuted)
-                }
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(.tbMuted)
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
