@@ -139,6 +139,14 @@ final class TBCalorieStore {
         TBNutritionSync.sync(day: key, entries: logs[key] ?? [])
     }
 
+    /// Replaces one logged item with several in its place (a grouped item split into separate items).
+    func replace(_ entry: TBLogEntry, with entries: [TBLogEntry], on day: Date) {
+        let key = Self.dayFormat.string(from: day)
+        guard let i = logs[key]?.firstIndex(where: { $0.id == entry.id }) else { return }
+        logs[key]?.replaceSubrange(i...i, with: entries)
+        TBNutritionSync.sync(day: key, entries: logs[key] ?? [])
+    }
+
     /// Saves a logged item as one of your foods (one serving = the logged amount). Replaces your own food
     /// of the same name; a built-in name gets " (mine)" so the built-in stays. Returns the saved name.
     @discardableResult

@@ -325,6 +325,7 @@ struct TBLogEditView: View {
     @State private var sugar = ""
     @State private var savedAs: String?
     @State private var confirmDelete = false
+    @State private var showSplit = false
 
     private static let scales: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
@@ -372,6 +373,11 @@ struct TBLogEditView: View {
                                 Text("\(tbFmt0(p.kcal * s))").font(.subheadline).monospacedDigit().foregroundColor(.tbGold)
                             }
                         }
+                        if parts.count > 1 {
+                            Button { showSplit = true } label: {
+                                Label("Split into separate items", systemImage: "square.split.2x1")
+                            }
+                        }
                     }
                     .listRowBackground(Color.tbCard)
                 }
@@ -410,6 +416,10 @@ struct TBLogEditView: View {
             }
             .confirmationDialog("Remove \(entry.name)?", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) { store.remove(entry, on: day); dismiss() }
+            }
+            .sheet(isPresented: $showSplit) {
+                TBSplitEntryView(entry: entry, day: day) { dismiss() }
+                    .environment(store)
             }
             .onAppear(perform: load)
         }

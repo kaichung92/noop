@@ -180,6 +180,8 @@ struct TBItemEstimate: Identifiable, Hashable {
     var fat: Double
     var sugar: Double
     var note: String
+    /// The log line it goes on. Foods eaten together share one; each line logs as its own item.
+    var group: String = ""
 }
 
 struct TBMealEstimate {
@@ -209,6 +211,10 @@ enum TBPhotoEstimator {
     The user knows what they ate: when their description conflicts with the photo, follow the description.
     When something is ambiguous, choose the most likely option and state the assumption in notes.
     If there is no food or drink to estimate, return an empty items list and say so in notes.
+    Also sort the items into log lines with the group field. Items eaten together as one dish, bowl
+    or snack share a group (yogurt topped with blueberries; rice with the dishes on its plate); a food
+    or drink eaten on its own gets its own group. Name each group the way the user would name it in
+    their food log, and use exactly the same text for every item in it.
     Always answer by calling the record_meal tool, never with plain text, and do not ask questions.
     """
 
@@ -218,9 +224,10 @@ enum TBPhotoEstimator {
         let num: [String: Any] = ["type": "number"]
         let item: [String: Any] = [
             "type": "object",
-            "required": ["name", "portion", "grams", "kcal", "protein_g", "carbs_g", "fat_g", "sugar_g", "note"],
+            "required": ["name", "portion", "grams", "kcal", "protein_g", "carbs_g", "fat_g", "sugar_g", "note", "group"],
             "properties": [
                 "name": ["type": "string"],
+                "group": ["type": "string", "description": "Name of the log line this item goes on; items eaten together share one"],
                 "portion": ["type": "string", "description": "Estimated portion, e.g. \"1 plate\" or \"1 cup\""],
                 "grams": num, "kcal": num, "protein_g": num, "carbs_g": num, "fat_g": num, "sugar_g": num,
                 "note": ["type": "string", "description": "Assumptions about this item only, in one short sentence; empty if none"],
@@ -263,12 +270,13 @@ enum TBPhotoEstimator {
         var prompt = ask
         if let previous, !corrections.isEmpty {
             let lines = previous.items.map {
-                "- \($0.name), \($0.portion): \(Int($0.kcal.rounded())) kcal, protein \(tbNum($0.protein)) g, carbs \(tbNum($0.carbs)) g, fat \(tbNum($0.fat)) g, sugar \(tbNum($0.sugar)) g"
+                "- [\($0.group)] \($0.name), \($0.portion): \(Int($0.kcal.rounded())) kcal, protein \(tbNum($0.protein)) g, carbs \(tbNum($0.carbs)) g, fat \(tbNum($0.fat)) g, sugar \(tbNum($0.sugar)) g"
             }.joined(separator: "\n")
             prompt += "\n\nYour previous estimate (\(previous.mealName)):\n\(lines)"
             prompt += "\n\nMy corrections, in order (the last one is newest):\n"
                 + corrections.map { "- \($0)" }.joined(separator: "\n")
             prompt += "\n\nApply the corrections and return the full corrected estimate for the whole meal."
+                + " Keep each item's group (in brackets) unless my corrections change it."
         }
 
         var content: [[String: Any]] = images.map { b64 -> [String: Any] in
@@ -288,13 +296,16 @@ enum TBPhotoEstimator {
 
     private static func parseMeal(_ o: [String: Any]) -> TBMealEstimate {
         let raw = o["items"] as? [[String: Any]] ?? []
+        let name = (o["meal_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Photo meal"
+        // No group from the model: everything on one line under the meal's name, as before lines existed.
         let items = raw.map { x in
             TBItemEstimate(name: x["name"] as? String ?? "Item", portion: x["portion"] as? String ?? "",
                            grams: number(x["grams"]), kcal: number(x["kcal"]), protein: number(x["protein_g"]),
                            carbs: number(x["carbs_g"]), fat: number(x["fat_g"]), sugar: number(x["sugar_g"]),
-                           note: x["note"] as? String ?? "")
+                           note: x["note"] as? String ?? "",
+                           group: (x["group"] as? String).map { $0.trimmingCharacters(in: .whitespaces) }
+                               .flatMap { $0.isEmpty ? nil : $0 } ?? name)
         }
-        let name = (o["meal_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Photo meal"
         return TBMealEstimate(mealName: name, items: items, notes: o["notes"] as? String ?? "")
     }
 }
@@ -355,7 +366,6 @@ struct TBAIEstimateView: View {
     @State private var correction = ""
     @State private var editingItem: TBItemEstimate?
     @State private var meal: TBMeal = .forTime()
-    @State private var showBreakdown = false
     @State private var included: Set<UUID> = []
     @State private var error: String?
     @State private var showSettings = false
@@ -446,20 +456,35 @@ struct TBAIEstimateView: View {
                         if result.items.isEmpty {
                             Text("No food found.").foregroundColor(.tbMuted)
                         } else {
-                            DisclosureGroup(isExpanded: $showBreakdown) {
-                                ForEach(result.items) { item in
-                                    itemRow(item)
-                                }
-                            } label: {
-                                mealSummary(result)
-                            }
+                            mealSummary(result)
                         }
                         Picker("Meal", selection: $meal) {
                             ForEach(TBMeal.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
                         }
+                    } footer: {
+                        if !result.items.isEmpty {
+                            Text("Each line below is logged as its own item. Move foods between lines, or tap a line's name to rename it.")
+                        }
                     }
                     .listRowBackground(Color.tbCard)
                     .id("result")
+
+                    // The lines the foods will be logged as.
+                    let lines = TBFoodGrouping.order(result.items, line: \.group)
+                    ForEach(lines, id: \.self) { line in
+                        let onLine = result.items.filter { $0.group == line }
+                        Section {
+                            ForEach(onLine) { item in
+                                itemRow(item, lines: lines, alone: onLine.count == 1)
+                            }
+                        } header: {
+                            TBLineHeader(name: line,
+                                         kcal: onLine.filter { included.contains($0.id) }.reduce(0) { $0 + $1.kcal }) {
+                                rename(line, to: $0)
+                            }
+                        }
+                        .listRowBackground(Color.tbCard)
+                    }
 
                     // What the AI said: its assumptions about portions and what it couldn't see.
                     if !result.notes.isEmpty {
@@ -556,8 +581,8 @@ struct TBAIEstimateView: View {
         }
     }
 
-    /// Tick to include it in the log; tap the rest of the row to edit it.
-    private func itemRow(_ item: TBItemEstimate) -> some View {
+    /// Tick to include it in the log; tap the rest of the row to edit it; the arrows move it to another line.
+    private func itemRow(_ item: TBItemEstimate, lines: [String], alone: Bool) -> some View {
         HStack(alignment: .top) {
             Button { toggle(item.id) } label: {
                 Image(systemName: included.contains(item.id) ? "checkmark.circle.fill" : "circle")
@@ -579,7 +604,28 @@ struct TBAIEstimateView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            TBMoveToLineMenu(current: item.group, lines: lines, alone: alone) { move(item, to: $0) }
         }
+    }
+
+    /// Moves a food to the end of another line, or onto a new line of its own at the bottom.
+    private func move(_ item: TBItemEstimate, to line: String?) {
+        guard var r = result, let i = r.items.firstIndex(where: { $0.id == item.id }) else { return }
+        let taken = TBFoodGrouping.order(r.items, line: \.group)
+        var moved = r.items.remove(at: i)
+        moved.group = line ?? TBFoodGrouping.freshName(moved.name, taken: taken)
+        if let line, let last = r.items.lastIndex(where: { $0.group == line }) {
+            r.items.insert(moved, at: last + 1)
+        } else {
+            r.items.append(moved)
+        }
+        result = r
+    }
+
+    private func rename(_ line: String, to name: String) {
+        guard var r = result else { return }
+        for i in r.items.indices where r.items[i].group == line { r.items[i].group = name }
+        result = r
     }
 
     private func toggle(_ id: UUID) {
@@ -643,27 +689,17 @@ struct TBAIEstimateView: View {
         }
     }
 
-    /// Logs the ticked items as one grouped line (with the breakdown kept), or a single item as itself.
+    /// Logs each line of ticked items as its own item: a lone food as itself, several with their breakdown.
     private func addToLog() {
         guard let result else { return }
         let chosen = result.items.filter { included.contains($0.id) }
         guard !chosen.isEmpty else { return }
-        if chosen.count == 1, let item = chosen.first {
-            store.add(TBLogEntry(name: item.name, amount: item.portion.isEmpty ? "AI estimate" : item.portion,
-                                 kcal: item.kcal, protein: item.protein, carbs: item.carbs, fat: item.fat,
-                                 sugar: item.sugar, meal: meal),
-                      on: day)
-        } else {
-            let parts = chosen.map {
+        for line in TBFoodGrouping.order(chosen, line: \.group) {
+            let parts = chosen.filter { $0.group == line }.map {
                 TBLogPart(name: $0.name, amount: $0.portion, kcal: $0.kcal, protein: $0.protein,
                           carbs: $0.carbs, fat: $0.fat, sugar: $0.sugar)
             }
-            store.add(TBLogEntry(name: result.mealName, amount: "\(chosen.count) items",
-                                 kcal: chosen.reduce(0) { $0 + $1.kcal },
-                                 protein: chosen.reduce(0) { $0 + $1.protein }, carbs: chosen.reduce(0) { $0 + $1.carbs },
-                                 fat: chosen.reduce(0) { $0 + $1.fat }, sugar: chosen.reduce(0) { $0 + $1.sugar },
-                                 meal: meal, parts: parts),
-                      on: day)
+            store.add(TBFoodGrouping.entry(name: line, parts: parts, meal: meal), on: day)
         }
         dismiss()
     }
