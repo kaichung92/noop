@@ -329,13 +329,17 @@ struct TBEnergyHistory: View {
         .listRowBackground(Color.tbCard)
     }
 
+    /// The base goal is a surplus. Decides which side of a day's target counts as off, for every day alike.
+    private var gaining: Bool { deficit < 0 }
+
     private var legend: some View {
         HStack(spacing: 10) {
             if map == .calories {
+                let side = gaining ? "under" : "over"
                 TBHeatLegend(color: fill(0), label: "On target")
-                TBHeatLegend(color: fill(1), label: "A bit over")
-                TBHeatLegend(color: fill(2), label: "Over")
-                TBHeatLegend(color: fill(3), label: "Well over")
+                TBHeatLegend(color: fill(1), label: "A bit \(side)")
+                TBHeatLegend(color: fill(2), label: side.capitalized)
+                TBHeatLegend(color: fill(3), label: "Well \(side)")
             } else {
                 TBHeatLegend(color: fill(0), label: "Goal hit")
                 TBHeatLegend(color: fill(1), label: "Close")
@@ -357,8 +361,10 @@ struct TBEnergyHistory: View {
             if plan?.isOpen == true { return 0 }
             let burn = d.projectedOutKcal * factor
             let target = plan?.kcalTarget(burn: burn) ?? (burn - deficit)
-            // Off = eaten above target when losing / maintaining, below it when gaining.
-            let off = burn - target >= 0 ? eaten - target : target - eaten
+            // Off = eaten above target when losing / maintaining, below it when gaining. The direction comes
+            // from the base goal, not the day: a Training day's surplus inside a cut is still a cut, so eating
+            // under it is on target.
+            let off = gaining ? target - eaten : eaten - target
             if off <= 0 { return 0 }
             if off <= 150 { return 1 }
             if off <= 400 { return 2 }
