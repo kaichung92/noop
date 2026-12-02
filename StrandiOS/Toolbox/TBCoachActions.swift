@@ -48,7 +48,8 @@ enum TBCoachActions {
     burn). {"follow_goal": true} goes back to the body goal's own figure; {"follow_goal": false, \
     "kcal": number} sets it by hand and stops following the goal.
     - set_protein: {"grams": number} the daily protein target. With day types on, protein comes from \
-    each type's g/kg instead: use edit_day_type.
+    each type's g/kg of lean mass and set_protein is blocked: never propose it then; use edit_day_type \
+    with protein_per_kg for each type to change (the data shows each type's g/kg and grams).
     - set_sugar: {"grams": number} the daily sugar limit.
 
     Day types (each day's calories and macros follow its type; see the data for what each does)

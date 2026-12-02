@@ -11,7 +11,8 @@ struct TBFoodView: View {
     var initialSheet: Sheet? = nil
     @State private var openedInitial = false
     @State private var bodyStore = TBBodyStore.shared
-    @State private var deficit = TBEnergyTarget.deficit
+    /// The base calorie target, read live: it can change on another screen (Coach, the body goal).
+    private var deficit: Double { TBEnergyTarget.deficit }
     /// The day picked with ‹ ›, or nil for NOOP's current day.
     @State private var pickedDay: Date?
     @State private var sheet: Sheet?
@@ -130,7 +131,6 @@ struct TBFoodView: View {
         }
         .onAppear {
             store.syncAllToNOOPOnce(); bodyStore.syncWeightToNOOP()
-            deficit = TBEnergyTarget.deficit  // the body goal may have changed on another screen
             if let initialSheet, !openedInitial {
                 openedInitial = true
                 // Let the screen finish appearing; a sheet presented during that is dropped.
@@ -146,7 +146,7 @@ struct TBFoodView: View {
             TBFastAlerts.reschedule()
         }
         .onChange(of: sheet == nil) { _, closed in
-            if closed { deficit = TBEnergyTarget.deficit; store.mealForNextAdd = nil }
+            if closed { store.mealForNextAdd = nil }
         }
         .sheet(item: $editing) { e in TBLogEditView(entry: e, day: day).environment(store) }
         .confirmationDialog("Clear this day's log?", isPresented: $confirmClear, titleVisibility: .visible) {

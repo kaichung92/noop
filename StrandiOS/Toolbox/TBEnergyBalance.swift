@@ -112,15 +112,37 @@ struct TBCalibration {
 enum TBEnergyTarget {
     private static let key = "toolbox.energy.deficit"
     private static let fromGoalKey = "toolbox.energy.fromGoal"
+
+    /// Bumped on every change, and read by both settings, so a screen showing the target redraws the
+    /// moment it changes anywhere (Coach, the Targets sheet, the weekly review). The settings live in
+    /// UserDefaults, which SwiftUI cannot watch, so a Calories screen kept open kept the old target.
+    @Observable
+    final class Changes {
+        fileprivate var count = 0
+    }
+    static let changes = Changes()
+
     /// The calorie target picked by hand. Positive = deficit (lose), negative = surplus (gain).
     static var manualDeficit: Double {
-        get { UserDefaults.standard.object(forKey: key) as? Double ?? 550 }
-        set { UserDefaults.standard.set(newValue, forKey: key) }
+        get {
+            _ = changes.count
+            return UserDefaults.standard.object(forKey: key) as? Double ?? 550
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: key)
+            changes.count += 1
+        }
     }
     /// Whether the target follows the body goal (on unless turned off).
     static var fromGoal: Bool {
-        get { UserDefaults.standard.object(forKey: fromGoalKey) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: fromGoalKey) }
+        get {
+            _ = changes.count
+            return UserDefaults.standard.object(forKey: fromGoalKey) as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: fromGoalKey)
+            changes.count += 1
+        }
     }
     /// The target in use: the body goal's when following it and a plan can be worked out, else the manual one.
     static var deficit: Double {
