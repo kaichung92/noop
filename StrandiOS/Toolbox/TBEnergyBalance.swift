@@ -22,8 +22,8 @@ struct TBEnergyDay: Identifiable {
     let inKcal: Double?
     /// NOOP's Calories figure for the day, exactly as its Today tile shows it (0 when it has none).
     let outKcal: Double
-    /// The burn the day's target is built on. Past days: `outKcal`. Today: the larger of `outKcal` and
-    /// your recent average NOOP calories, since today's figure is still accumulating.
+    /// The burn the day's target is built on. Past days: `outKcal`. Today: `outKcal` so far plus resting
+    /// burn until your usual bedtime, when NOOP's day ends (its day runs sleep to sleep).
     let projectedOutKcal: Double
     let source: TBBurnSource
     let isToday: Bool
@@ -60,13 +60,15 @@ enum TBEnergyMath {
 
     /// Builds one day from NOOP's own figures: Apple Health active energy when imported, else NOOP's
     /// heart-rate estimate (the Today Calories tile's order). `typicalKcal` is the recent average.
+    /// `restLeft` is today's resting burn still to come (`TBBurnForecast`); without it today falls back to
+    /// the larger of its figure so far and the recent average.
     static func day(_ key: String, inKcal: Double?, appleKcal: Double?, noopKcal: Double?,
-                    isToday: Bool, typicalKcal: Double?) -> TBEnergyDay {
+                    isToday: Bool, typicalKcal: Double?, restLeft: Double? = nil) -> TBEnergyDay {
         let out: Double, source: TBBurnSource
         if let a = appleKcal { out = a; source = .appleHealth }
         else if let n = noopKcal { out = n; source = .noop }
         else { out = 0; source = .none }
-        let projected = isToday ? max(out, typicalKcal ?? out) : out
+        let projected = isToday ? (restLeft.map { out + $0 } ?? max(out, typicalKcal ?? out)) : out
         return TBEnergyDay(day: key, inKcal: inKcal, outKcal: out, projectedOutKcal: projected,
                            source: source, isToday: isToday)
     }
@@ -180,6 +182,73 @@ enum TBEnergyTarget {
     }
 }
 
+// MARK: - Today's burn still to come
+
+/// What today will still burn: NOOP's day runs from falling asleep to falling asleep, so today's burn
+/// stops at tonight's bedtime, and until then you burn at least your resting rate. Activity on top of
+/// that is not guessed; it is counted when it happens.
+@MainActor
+enum TBBurnForecast {
+    /// Used when NOOP has no recent sleep to learn a bedtime from: 23:30.
+    static let fallbackBedtime = 23 * 60 + 30
+
+    /// Resting kcal an hour from the profile: revised Harris–Benedict, the resting model NOOP's own
+    /// calorie estimate uses (and its defaults when the profile is incomplete).
+    static func restingPerHour(_ profile: ProfileStore) -> Double {
+        let w = profile.weightKg > 0 ? profile.weightKg : 70
+        let h = (profile.heightCm > 0 ? profile.heightCm : 170) / 100
+        let age = profile.age > 0 ? Double(profile.age) : 30
+        let male = 88.362 + 13.397 * w + 479.9 * h - 5.677 * age
+        let female = 447.593 + 9.247 * w + 309.8 * h - 4.33 * age
+        let bmr: Double
+        switch profile.sex.lowercased() {
+        case "male": bmr = male
+        case "female": bmr = female
+        default: bmr = (male + female) / 2
+        }
+        return max(bmr, 0) / 24
+    }
+
+    /// Your usual time of falling asleep, in minutes after midnight: the median over the last two weeks
+    /// of main sleeps (3 hours or more).
+    static func usualBedtime(_ sleeps: [CachedSleepSession], now: Date = Date()) -> Int {
+        let since = Int(now.timeIntervalSince1970) - 14 * 86_400
+        let cal = Calendar.current
+        // Minutes after noon, so 23:30 and 00:30 sit next to each other.
+        let times = sleeps
+            .filter { $0.startTs >= since && $0.endTs - $0.startTs >= 3 * 3_600 }
+            .map { s -> Int in
+                let d = Date(timeIntervalSince1970: TimeInterval(s.startTs))
+                let m = cal.component(.hour, from: d) * 60 + cal.component(.minute, from: d)
+                return (m - 720 + 1_440) % 1_440
+            }
+            .sorted()
+        guard !times.isEmpty else { return fallbackBedtime }
+        return (times[times.count / 2] + 720) % 1_440
+    }
+
+    /// Hours from `now` to tonight's usual bedtime (0 once it has passed).
+    static func hoursToBedtime(_ sleeps: [CachedSleepSession], now: Date = Date()) -> Double {
+        let cal = Calendar.current
+        // Before 04:00 it is still the evening that started yesterday.
+        let evening = cal.component(.hour, from: now) < 4 ? cal.date(byAdding: .day, value: -1, to: now) ?? now : now
+        let noon = cal.date(bySettingHour: 12, minute: 0, second: 0, of: evening) ?? now
+        let bed = noon.addingTimeInterval(TimeInterval(((usualBedtime(sleeps, now: now) - 720 + 1_440) % 1_440) * 60))
+        return max(bed.timeIntervalSince(now) / 3_600, 0)
+    }
+
+    /// Tonight's usual bedtime as a time, for labels ("23:30").
+    static func bedtimeText(_ sleeps: [CachedSleepSession], now: Date = Date()) -> String {
+        let m = usualBedtime(sleeps, now: now)
+        return String(format: "%02d:%02d", m / 60, m % 60)
+    }
+
+    /// Resting kcal still to burn before tonight's bedtime.
+    static func restLeft(profile: ProfileStore, sleeps: [CachedSleepSession], now: Date = Date()) -> Double {
+        restingPerHour(profile) * hoursToBedtime(sleeps, now: now)
+    }
+}
+
 // MARK: - Data source
 
 /// Reads NOOP's burn and Toolbox's food into energy days.
@@ -234,8 +303,10 @@ struct TBEnergyData {
                 .map { energy(on: $0, todayKey: todayKey, sources: sources, typical: nil) }
         }
         let typical = TBEnergyMath.typical(all)
+        let restLeft = TBBurnForecast.restLeft(profile: profile, sleeps: repo.sleeps, now: now)
         return all.suffix(count).map { d in
-            d.isToday ? energy(on: TBDay.date(d.day) ?? base, todayKey: todayKey, sources: sources, typical: typical) : d
+            d.isToday ? energy(on: TBDay.date(d.day) ?? base, todayKey: todayKey, sources: sources, typical: typical,
+                               restLeft: restLeft) : d
         }
     }
 
@@ -256,12 +327,12 @@ struct TBEnergyData {
     }
 
     private func energy(on date: Date, todayKey: String, sources: (apple: [String: Double], noop: [String: Double]),
-                        typical: Double?) -> TBEnergyDay {
+                        typical: Double?, restLeft: Double? = nil) -> TBEnergyDay {
         let key = TBCalorieStore.dayFormat.string(from: date)
         let logged = food.logs[key] ?? []
         let inKcal = logged.isEmpty ? nil : logged.reduce(0) { $0 + $1.kcal }
         return TBEnergyMath.day(key, inKcal: inKcal, appleKcal: sources.apple[key], noopKcal: sources.noop[key],
-                                isToday: key >= todayKey, typicalKcal: typical)
+                                isToday: key >= todayKey, typicalKcal: typical, restLeft: restLeft)
     }
 }
 

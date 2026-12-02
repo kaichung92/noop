@@ -23,6 +23,11 @@ struct CaloriesBalance: Equatable {
 
     /// In minus NOOP's out so far, exactly the two numbers the card shows. Negative = deficit.
     var net: Double? { outKcal.map { inKcal - $0 } }
+    /// Where the day lands by bedtime if nothing more is eaten: in minus the day's whole burn (so far plus
+    /// what is still to come). Negative = deficit. Nil when the burn is unknown.
+    var landing: Double? { burnKcal.map { inKcal - $0 } }
+    /// The landing is at or under the day's target.
+    var onTarget: Bool? { landing.map { $0 <= -deficit + 0.5 } }
     /// Calories left before the target (negative = over).
     var left: Double? { burnKcal.map { $0 - deficit - inKcal } }
     var proteinFraction: Double { proteinGoalG > 0 ? min(max(proteinG / proteinGoalG, 0), 1) : 0 }
@@ -69,17 +74,22 @@ struct ProteinRing: View {
     }
 }
 
-/// Calorie balance centred on zero. The scale widens to fit whatever the day reaches, so there is no cap.
+/// Calorie balance centred on zero (grey tick): deficit to the left, surplus to the right. The fill is the
+/// balance so far, green in deficit and orange in surplus; the white tick is the day's target; the
+/// landing tick is where the day ends by bedtime, green at or under the target, orange over it. The scale
+/// widens to fit whatever the day reaches, so there is no cap.
 struct CaloriesBalanceBar: View {
     let net: Double?
     /// Target net (−deficit).
     let target: Double
+    /// Where the day lands by bedtime (net, negative = deficit); nil for a day that is over or not begun.
+    var landing: Double? = nil
     var height: CGFloat = 6
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
-            let range = max(1_000, abs(net ?? 0) + 150, abs(target) + 150)
+            let range = max(1_000, abs(net ?? 0) + 150, abs(target) + 150, abs(landing ?? 0) + 150)
             let x: (Double) -> CGFloat = { CGFloat((min(max($0, -range), range) + range) / (2 * range)) * w }
             ZStack(alignment: .leading) {
                 // Track and fill, clipped to the rounded bar.
@@ -100,6 +110,10 @@ struct CaloriesBalanceBar: View {
                     .frame(width: 2, height: height + 6).offset(x: x(0) - 1)
                 Capsule().fill(StrandPalette.textPrimary)
                     .frame(width: 2, height: height + 6).offset(x: x(target) - 1)
+                if let landing {
+                    Capsule().fill(landing <= target + 0.5 ? StrandPalette.statusPositive : StrandPalette.statusCritical)
+                        .frame(width: 3, height: height + 8).offset(x: x(landing) - 1.5)
+                }
             }
             .frame(maxHeight: .infinity)
         }
@@ -122,7 +136,7 @@ struct CaloriesCardContent: View {
                 HStack(spacing: 5) {
                     Image(systemName: "scalemass").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(StrandPalette.metricAmber)
-                    Text("BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1)
+                    Text(balance.landing == nil ? "BALANCE" : "BY BEDTIME").font(.system(size: 10.5, weight: .medium)).tracking(1.1)
                         .foregroundStyle(StrandPalette.textSecondary)
                     if let letter = balance.dayLetter {
                         Spacer(minLength: 4)
@@ -133,29 +147,39 @@ struct CaloriesCardContent: View {
                             .background(Circle().fill(balance.dayTint ?? StrandPalette.accent))
                     }
                 }
-                Text(balance.net.map { "\(caloriesSigned($0)) kcal" } ?? "—")
+                // Where the day lands by bedtime, coloured by the target; the balance so far when the burn is unknown.
+                Text((balance.landing ?? balance.net).map { "\(caloriesSigned($0)) kcal" } ?? "—")
                     .font(.system(size: compact ? 22 : 24, weight: .bold)).monospacedDigit()
-                    .foregroundStyle(balance.net.map { $0 <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical }
-                                     ?? StrandPalette.textSecondary)
+                    .foregroundStyle(headlineColor)
                     .lineLimit(1).minimumScaleFactor(0.7)
                 Text(detailText)
                     .font(.system(size: 11)).monospacedDigit()
                     .foregroundStyle(StrandPalette.textSecondary)
                     .lineLimit(1).minimumScaleFactor(0.75)
-                CaloriesBalanceBar(net: balance.net, target: -balance.deficit, height: compact ? 5 : 6)
+                CaloriesBalanceBar(net: balance.net, target: -balance.deficit, landing: balance.landing,
+                                   height: compact ? 5 : 6)
                     .padding(.top, 3)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    /// "1,475 in · 2,093 out": the two numbers the balance is made of.
+    private var headlineColor: Color {
+        if let on = balance.onTarget { return on ? StrandPalette.statusPositive : StrandPalette.statusCritical }
+        return balance.net.map { $0 <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical }
+            ?? StrandPalette.textSecondary
+    }
+
+    /// "1,475 in · 2,093 out": the two numbers the balance is made of, and the balance so far when the
+    /// headline is the bedtime landing.
     private var detailText: String {
         if let h = balance.fastingHours {
             return "Fasted \(h >= 48 ? "\(Int(h / 24)) d \(Int(h.truncatingRemainder(dividingBy: 24))) h" : "\(Int(h)) h") · "
                 + "\(caloriesFmt(balance.inKcal)) in"
         }
-        return "\(caloriesFmt(balance.inKcal)) in · \(balance.outKcal.map(caloriesFmt) ?? "—") out"
+        let base = "\(caloriesFmt(balance.inKcal)) in · \(balance.outKcal.map(caloriesFmt) ?? "—") out"
+        guard balance.landing != nil, let net = balance.net else { return base }
+        return base + " · \(caloriesSigned(net)) so far"
     }
 }
 

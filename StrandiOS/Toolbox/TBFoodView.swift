@@ -311,8 +311,8 @@ struct TBFoodView: View {
         let net = out.map { kcal - $0 }
         // What's left before the target; the weight-trend adjustment, when active, scales the burn.
         let cal = data.calibration()
-        // With day types on, the day's own targets, built on the day's projected burn (today's is still
-        // accumulating, so it uses your usual burn until it passes it).
+        // With day types on, the day's own targets, built on the day's projected burn (today's: burned so far
+        // plus resting burn until your usual bedtime, when NOOP's day ends).
         let planned = TBDayPlanner(data: data).day(dayKey)
         let projected: Double? = isFuture
             ? TBEnergyMath.typical(data.days(8)).map { $0 * cal.factor }
@@ -322,9 +322,12 @@ struct TBFoodView: View {
         if let planned {
             left = planned.isOpen ? nil : kcalTarget.map { $0 - kcal }
         } else {
-            left = isFuture ? projected.map { $0 - deficit - kcal } : out.map { $0 * cal.factor - deficit - kcal }
+            left = projected.map { $0 - deficit - kcal }
         }
-        let barTarget: Double = planned.map { p in -(projected.map { p.displayDeficit(burn: $0) } ?? (p.deficit ?? 0)) } ?? -deficit
+        // Today: where the day lands by bedtime if nothing more is eaten (the headline, and the landing tick).
+        let landing: Double? = isShowingToday && !isFuture ? projected.map { kcal - $0 } : nil
+        let onTarget = landing.map { $0 <= barTargetFor(planned, projected) + 0.5 }
+        let barTarget = barTargetFor(planned, projected)
         let proteinGoal = planned?.protein ?? store.proteinGoal
         let macroGoals = planned?.macros(kcal: kcalTarget)
         let kp = protein * 4, kc = carbs * 4, kf = fat * 9
@@ -364,11 +367,13 @@ struct TBFoodView: View {
 
             // Balance
             VStack(alignment: .leading, spacing: 4) {
-                Text(isFuture ? "PLANNED" : "BALANCE").font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
+                Text(isFuture ? "PLANNED" : landing != nil ? "BALANCE · BY BEDTIME" : "BALANCE")
+                    .font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
                 HStack(alignment: .firstTextBaseline) {
-                    Text(net.map { "\(tbSigned($0)) kcal" } ?? "—")
+                    Text((landing ?? net).map { "\(tbSigned($0)) kcal" } ?? "—")
                         .font(.system(size: 30, weight: .bold)).monospacedDigit()
-                        .foregroundColor(net.map { $0 <= 0 ? Color.tbProteinC : Color.tbLossRed } ?? Color.tbMuted)
+                        .foregroundColor(onTarget.map { $0 ? Color.tbProteinC : Color.tbLossRed }
+                                         ?? net.map { $0 <= 0 ? Color.tbProteinC : Color.tbLossRed } ?? Color.tbMuted)
                     Spacer()
                     if let left {
                         Text(left >= 0 ? "\(tbFmt0(left)) left" : "\(tbFmt0(-left)) over")
@@ -377,9 +382,13 @@ struct TBFoodView: View {
                     }
                 }
                 Text(isFuture ? "\(tbFmt0(kcal)) kcal planned" + (projected.map { " · usual burn \(tbFmt0($0))" } ?? "")
-                              : "\(tbFmt0(kcal)) in · \(out.map(tbFmt0) ?? "—") out")
+                              : "\(tbFmt0(kcal)) in · \(out.map(tbFmt0) ?? "—") out" + (landing != nil ? net.map { " · \(tbSigned($0)) so far" } ?? "" : ""))
                     .font(.footnote).monospacedDigit().foregroundColor(.tbMuted)
-                CaloriesBalanceBar(net: net, target: barTarget, height: 6)
+                if landing != nil, let projected {
+                    Text("~\(tbFmt0(projected)) burned by bedtime (\(TBBurnForecast.bedtimeText(repo.sleeps)))")
+                        .font(.footnote).monospacedDigit().foregroundColor(.tbMuted)
+                }
+                CaloriesBalanceBar(net: net, target: barTarget, landing: landing, height: 6)
                     .padding(.top, 6)
                 calibrationNote(cal)
                 if let planned, planned.cheatPayback >= 1 {
@@ -440,6 +449,11 @@ struct TBFoodView: View {
             }
             .font(.caption).foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8)
         }
+    }
+
+    /// The bar's target tick as a net (−kcal under burn): the day type's, else the base target.
+    private func barTargetFor(_ planned: TBPlannedDay?, _ projected: Double?) -> Double {
+        planned.map { p in -(projected.map { p.displayDeficit(burn: $0) } ?? (p.deficit ?? 0)) } ?? -deficit
     }
 
     private func pct(_ part: Double, _ total: Double) -> String {
