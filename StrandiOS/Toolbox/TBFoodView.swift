@@ -21,7 +21,7 @@ struct TBFoodView: View {
     @State private var expanded: Set<TBMeal> = []
 
     enum Sheet: Identifiable {
-        case addFood, quickAdd, newRecipe, goals, aiEstimate, aiCamera, aiSettings, dayTypes, dayRange
+        case addFood, quickAdd, newRecipe, goals, aiEstimate, aiCamera, aiGallery, aiSettings, dayTypes, dayRange
         var id: Int { hashValue }
     }
 
@@ -86,6 +86,7 @@ struct TBFoodView: View {
                 case .goals: TBGoalsView()
                 case .aiEstimate: TBAIEstimateView(day: day)
                 case .aiCamera: TBAIEstimateView(day: day, startWithCamera: true)
+                case .aiGallery: TBAIEstimateView(day: day, startWithGallery: true)
                 case .aiSettings: TBAISettingsView()
                 case .dayTypes: TBDayTypeSettingsView()
                 case .dayRange: TBDayTypeRangeView(start: day)

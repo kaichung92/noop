@@ -236,6 +236,11 @@ struct RootTabView: View {
         .sheet(item: $foodLinks.pending) { action in
             TBFoodLinkSheet(action: action)
         }
+        // Toolbox (fork): a tap on the widget away from its buttons lands on Today, at its root.
+        .onChange(of: foodLinks.homeRequests) { _, _ in
+            selectedTab = 0
+            tabPaths[0] = NavigationPath()
+        }
         // Honour a router request: Devices keeps its dedicated sheet; the v5 pillars route through the
         // shared pillar sheet. Cleared so the same tap can fire again later.
         .onChange(of: router.requestedDestination) { _, dest in

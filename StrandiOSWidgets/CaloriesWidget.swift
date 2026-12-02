@@ -3,7 +3,7 @@ import SwiftUI
 import StrandDesign
 
 /// Toolbox (fork): calories in / out, protein and what is left to eat, from the snapshot the app writes
-/// (`CaloriesWidgetData`). Tap opens the Calories screen; the medium size has Snap / Add / Quick buttons.
+/// (`CaloriesWidgetData`). Tap opens the app's Today screen; the medium size has Snap / Add / Gallery buttons.
 struct CaloriesEntry: TimelineEntry {
     let date: Date
     let data: CaloriesWidgetData?
@@ -89,10 +89,10 @@ struct CaloriesWidgetView: View {
             }
             proteinBar
         }
-        .widgetURL(CaloriesWidgetData.Link.open)
+        .widgetURL(CaloriesWidgetData.Link.home)
     }
 
-    /// The medium (4×2) widget: the same card as the Today strip, with Snap / Add / Quick underneath.
+    /// The medium (4×2) widget: the same card as the Today strip, with Snap / Add / Gallery underneath.
     private var medium: some View {
         let balance = d?.balance ?? CaloriesBalance(inKcal: 0, outKcal: nil, burnKcal: nil,
                                                     deficit: entry.data?.deficitKcal ?? 0, proteinG: 0,
@@ -102,13 +102,13 @@ struct CaloriesWidgetView: View {
             HStack(spacing: 6) {
                 pill("Snap", "camera.fill", CaloriesWidgetData.Link.snap)
                 pill("Add", "magnifyingglass", CaloriesWidgetData.Link.add)
-                pill("Quick", "bolt.fill", CaloriesWidgetData.Link.quick)
+                pill("Gallery", "photo.on.rectangle", CaloriesWidgetData.Link.gallery)
             }
             if entry.data == nil || entry.stale {
                 Text(footnote).font(.system(size: 9)).foregroundStyle(StrandPalette.textTertiary)
             }
         }
-        .widgetURL(CaloriesWidgetData.Link.open)
+        .widgetURL(CaloriesWidgetData.Link.home)
     }
 
     private func pill(_ title: String, _ icon: String, _ url: URL) -> some View {
@@ -179,7 +179,7 @@ struct CaloriesWidgetView: View {
             Text("Protein \(d.map { "\(kcal($0.proteinG))/\(kcal($0.proteinGoalG))g" } ?? "0g")")
                 .font(.system(size: 11)).monospacedDigit()
         }
-        .widgetURL(CaloriesWidgetData.Link.open)
+        .widgetURL(CaloriesWidgetData.Link.home)
     }
 
     private var inline: some View {

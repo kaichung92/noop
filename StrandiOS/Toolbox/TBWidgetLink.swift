@@ -59,7 +59,9 @@ enum TBCaloriesWidgetPublisher {
 
 /// What a `noop://food…` link asks for.
 enum TBFoodLinkAction: String, Identifiable {
-    case open, snap, add, quick, ai
+    case open, snap, add, quick, ai, gallery
+    /// Not a Calories action: the widget's background tap, which lands on Today.
+    case home
     var id: String { rawValue }
 
     init?(url: URL) {
@@ -77,10 +79,18 @@ final class TBFoodLinkRouter {
     var pending: TBFoodLinkAction?
 
     /// Returns true when `url` was a food link.
+    /// Bumped by a widget tap meant for the Today screen; the tab shell switches to Today on each change.
+    var homeRequests = 0
+
     @discardableResult
     func handle(_ url: URL) -> Bool {
         guard let action = TBFoodLinkAction(url: url) else { return false }
-        pending = action
+        if action == .home {
+            pending = nil
+            homeRequests += 1
+        } else {
+            pending = action
+        }
         return true
     }
 }
@@ -114,6 +124,8 @@ struct TBFoodLinkSheet: View {
         case .ai: return .aiEstimate
         case .add: return .addFood
         case .quick: return .quickAdd
+        case .gallery: return .aiGallery
+        case .home: return nil
         }
     }
 }

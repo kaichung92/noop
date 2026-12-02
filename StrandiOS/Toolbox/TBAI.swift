@@ -339,6 +339,8 @@ struct TBAIEstimateView: View {
     var day: Date
     /// Open the camera straight away (the "Snap a meal" shortcut).
     var startWithCamera = false
+    /// Open the photo library straight away (the widget's Gallery button).
+    var startWithGallery = false
     @Environment(TBCalorieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
@@ -359,6 +361,7 @@ struct TBAIEstimateView: View {
     @State private var showSettings = false
     @State private var showCamera = false
     @State private var openedCamera = false
+    @State private var showLibrary = false
     /// The text field being typed in, so the keyboard can be put away.
     @FocusState private var typing: Field?
 
@@ -531,10 +534,17 @@ struct TBAIEstimateView: View {
                 }
                 .ignoresSafeArea()
             }
+            .photosPicker(isPresented: $showLibrary, selection: $picks, maxSelectionCount: Self.maxPhotos, matching: .images)
             .onChange(of: picks) { _, newPicks in loadPhotos(newPicks) }
             .onAppear {
                 meal = store.mealForNextAdd ?? .forTime()
-                if startWithCamera, !openedCamera, TBCameraPicker.isAvailable {
+                if startWithGallery, !openedCamera {
+                    openedCamera = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        showLibrary = true
+                    }
+                } else if startWithCamera, !openedCamera, TBCameraPicker.isAvailable {
                     openedCamera = true
                     // Wait for this sheet to finish sliding up; presenting during it is dropped.
                     Task { @MainActor in

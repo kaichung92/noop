@@ -73,5 +73,9 @@ public struct CaloriesWidgetData: Codable, Equatable {
         public static let snap = URL(string: "noop://food/snap")!
         public static let add = URL(string: "noop://food/add")!
         public static let quick = URL(string: "noop://food/quick")!
+        /// Fork: the AI estimate with the photo library open.
+        public static let gallery = URL(string: "noop://food/gallery")!
+        /// Fork: the app's Today screen (a tap anywhere but a button).
+        public static let home = URL(string: "noop://food/home")!
     }
 }
