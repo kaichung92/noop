@@ -75,9 +75,10 @@ struct ProteinRing: View {
 }
 
 /// Calorie balance centred on zero (grey tick): deficit to the left, surplus to the right. The fill is the
-/// balance so far, green in deficit and orange in surplus; the white tick is the day's target; the
-/// landing tick is where the day ends by bedtime, green at or under the target, orange over it. The scale
-/// widens to fit whatever the day reaches, so there is no cap.
+/// balance so far, green in deficit and orange in surplus; the white tick is the day's target; the arrow
+/// under the bar is where the day lands by bedtime, green at or under the target, orange over it. The
+/// arrow sits below the bar so it stays visible when it lands on the target tick. The scale widens to fit
+/// whatever the day reaches, so there is no cap.
 struct CaloriesBalanceBar: View {
     let net: Double?
     /// Target net (−deficit).
@@ -86,39 +87,57 @@ struct CaloriesBalanceBar: View {
     var landing: Double? = nil
     var height: CGFloat = 6
 
+    private var arrowSize: CGFloat { height + 2 }
+
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let range = max(1_000, abs(net ?? 0) + 150, abs(target) + 150, abs(landing ?? 0) + 150)
             let x: (Double) -> CGFloat = { CGFloat((min(max($0, -range), range) + range) / (2 * range)) * w }
-            ZStack(alignment: .leading) {
-                // Track and fill, clipped to the rounded bar.
+            VStack(alignment: .leading, spacing: 1) {
                 ZStack(alignment: .leading) {
-                    Rectangle().fill(StrandPalette.surfaceInset)
-                    if let net {
-                        let a = x(min(net, 0)), b = x(max(net, 0))
-                        Rectangle()
-                            .fill(net <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical)
-                            .frame(width: max(b - a, 0))
-                            .offset(x: a)
+                    // Track and fill, clipped to the rounded bar.
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(StrandPalette.surfaceInset)
+                        if let net {
+                            let a = x(min(net, 0)), b = x(max(net, 0))
+                            Rectangle()
+                                .fill(net <= 0 ? StrandPalette.statusPositive : StrandPalette.statusCritical)
+                                .frame(width: max(b - a, 0))
+                                .offset(x: a)
+                        }
                     }
+                    .frame(height: height)
+                    .clipShape(Capsule())
+                    // Zero line and target tick stand a little proud of the bar.
+                    Capsule().fill(StrandPalette.textTertiary)
+                        .frame(width: 2, height: height + 6).offset(x: x(0) - 1)
+                    Capsule().fill(StrandPalette.textPrimary)
+                        .frame(width: 2, height: height + 6).offset(x: x(target) - 1)
                 }
-                .frame(height: height)
-                .clipShape(Capsule())
-                // Zero line and target tick stand a little proud of the bar.
-                Capsule().fill(StrandPalette.textTertiary)
-                    .frame(width: 2, height: height + 6).offset(x: x(0) - 1)
-                Capsule().fill(StrandPalette.textPrimary)
-                    .frame(width: 2, height: height + 6).offset(x: x(target) - 1)
+                .frame(height: height + 6)
                 if let landing {
-                    Capsule().fill(landing <= target + 0.5 ? StrandPalette.statusPositive : StrandPalette.statusCritical)
-                        .frame(width: 3, height: height + 8).offset(x: x(landing) - 1.5)
+                    CaloriesLandingArrow()
+                        .fill(landing <= target + 0.5 ? StrandPalette.statusPositive : StrandPalette.statusCritical)
+                        .frame(width: arrowSize * 1.3, height: arrowSize)
+                        .offset(x: x(landing) - arrowSize * 0.65)
                 }
             }
-            .frame(maxHeight: .infinity)
         }
-        .frame(height: height + 6)
+        .frame(height: height + 6 + (landing == nil ? 0 : arrowSize + 1))
         .accessibilityHidden(true)
+    }
+}
+
+/// A small upward arrowhead: the landing marker under the balance bar.
+struct CaloriesLandingArrow: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
     }
 }
 
