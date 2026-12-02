@@ -38,6 +38,11 @@ struct ScreenScaffold<Content: View, Trailing: View>: View {
     /// non-tab screen keep their exact prior scroll behaviour.
     @Environment(\.scrollToTopSignal) private var scrollToTopSignal
 
+    #if os(iOS)
+    /// Fork: the tab shell reserves the tab bar's space itself, so the extra clearance would only add blank.
+    @Environment(\.tabBarSpaceReserved) private var tabBarSpaceReserved
+    #endif
+
     var body: some View {
         ScrollViewReader { proxy in
         ScrollView {
@@ -52,7 +57,7 @@ struct ScreenScaffold<Content: View, Trailing: View>: View {
             .padding(.top, 24)
             // The tab bar floats over the scroll content, so the last card sat hidden behind it.
             // Reserve extra bottom scroll room so every screen's final card clears the floating bar.
-            .padding(.bottom, NoopMetrics.tabBarClearance)
+            .padding(.bottom, tabBarSpaceReserved ? 24 : NoopMetrics.tabBarClearance)
             // iPad: cap the readable column, then centre it in the full-width scroll viewport.
             // iPhone (.compact): the inner frame is .infinity/.leading, identical to before.
             .frame(maxWidth: hSizeClass == .regular ? 700 : .infinity,
@@ -266,3 +271,17 @@ extension EnvironmentValues {
         set { self[ScrollToTopSignalKey.self] = newValue }
     }
 }
+
+#if os(iOS)
+/// Fork: set by the iOS tab shell when it keeps its own tab bar's space out of every screen.
+private struct TabBarSpaceReservedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var tabBarSpaceReserved: Bool {
+        get { self[TabBarSpaceReservedKey.self] }
+        set { self[TabBarSpaceReservedKey.self] = newValue }
+    }
+}
+#endif

@@ -275,12 +275,19 @@ struct TBCoachGlowInstaller: UIViewRepresentable {
 
 // MARK: - The app's own tab bar
 
-/// How far floating buttons sit above the bottom so the app's own tab bar (iOS 18+) doesn't cover them.
-/// That bar floats over the screens without reserving space; on iOS 17 the system bar reserves its own.
-enum TBTabBarSpace {
-    static var bottom: CGFloat {
-        if #available(iOS 18.0, *) { return NoopMetrics.tabBarClearance }
-        return 0
+/// Keeps the app's own tab bar's space clear at the bottom of a tab, so every screen in it (lists, the
+/// Coach composer, floating buttons) ends above the bar. Scroll content still slides under the glass.
+/// Also hides the system tab bar the app's own bar replaces.
+struct TBReservesTabBar: ViewModifier {
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar(.hidden, for: .tabBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Color.clear.frame(height: height).allowsHitTesting(false)
+            }
+            .environment(\.tabBarSpaceReserved, height > 0)
     }
 }
 

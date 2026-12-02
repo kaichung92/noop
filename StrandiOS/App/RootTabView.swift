@@ -23,6 +23,12 @@ struct RootTabView: View {
     @AppStorage("noop.coachEnabled") private var coachEnabled = true
     /// Fork: the keyboard is up, so the app's own tab bar steps aside (the system bar hid behind it).
     @State private var keyboardUp = false
+    /// Fork: the app's own tab bar's measured height (iOS 18+).
+    @State private var tabBarHeight: CGFloat = 72
+    /// The space every tab keeps clear at the bottom for the app's tab bar: none while the bar steps aside.
+    private var tabBarSpace: CGFloat {
+        keyboardUp || TBTabBarVisibility.shared.hidden ? 0 : tabBarHeight
+    }
     @AppStorage("noop.bottomBarAutoHide") private var bottomBarAutoHide = false
 
     /// The live gym session, owned at the app root — see `LiftSessionController`.
@@ -153,24 +159,24 @@ struct RootTabView: View {
             TabView(selection: nativeTabSelection) {
                 Tab("Today", systemImage: "square.grid.2x2", value: 0) {
                     tabStack(todayTabRoot, path: $tabPaths[0], scrollSignal: scrollTop[0])
-                        .toolbar(.hidden, for: .tabBar)
+                        .modifier(TBReservesTabBar(height: tabBarSpace))
                 }
                 Tab("Trends", systemImage: "chart.line.uptrend.xyaxis", value: 1) {
                     tabStack(TrendsView(), path: $tabPaths[1], scrollSignal: scrollTop[1])
-                        .toolbar(.hidden, for: .tabBar)
+                        .modifier(TBReservesTabBar(height: tabBarSpace))
                 }
                 Tab("Sleep", systemImage: "bed.double", value: 2) {
                     tabStack(SleepView(), path: $tabPaths[2], scrollSignal: scrollTop[2])
-                        .toolbar(.hidden, for: .tabBar)
+                        .modifier(TBReservesTabBar(height: tabBarSpace))
                 }
                 Tab("More", systemImage: "ellipsis", value: 4) {
                     moreStack(path: $tabPaths[4], scrollSignal: scrollTop[4])
-                        .toolbar(.hidden, for: .tabBar)
+                        .modifier(TBReservesTabBar(height: tabBarSpace))
                 }
                 if coachEnabled {
                     Tab("Coach", systemImage: "sparkles", value: 3) {
                         tabStack(CoachView(), path: $tabPaths[3], scrollSignal: scrollTop[3])
-                            .toolbar(.hidden, for: .tabBar)
+                            .modifier(TBReservesTabBar(height: tabBarSpace))
                     }
                 }
             }
@@ -179,6 +185,7 @@ struct RootTabView: View {
                     TBTabBar(selected: selectedTab, coachEnabled: coachEnabled,
                              select: { nativeTabSelection.wrappedValue = $0 },
                              open: openShortcut)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tabBarHeight = $0 }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
