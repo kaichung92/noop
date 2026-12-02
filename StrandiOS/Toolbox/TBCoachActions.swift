@@ -1354,6 +1354,13 @@ final class TBCoachActionState {
         undos[key] = action.apply()
         undoable.insert(key)
         set(.applied, for: key)
+        Self.refreshWidget()
+    }
+
+    /// A change can move what the Calories widget shows (targets, food, day types): republish it now
+    /// rather than when the app is next left. The publisher skips the reload when nothing moved.
+    private static func refreshWidget() {
+        Task { @MainActor in await TBCaloriesWidgetPublisher.publishNow(force: false) }
     }
 
     func undo(_ key: String) {
@@ -1362,6 +1369,7 @@ final class TBCoachActionState {
         undoable.remove(key)
         appliedPreviews[key] = nil
         set(nil, for: key)
+        Self.refreshWidget()
     }
 
     func dismiss(_ key: String) { set(.dismissed, for: key) }

@@ -118,7 +118,20 @@ enum TBEnergyTarget {
     /// UserDefaults, which SwiftUI cannot watch, so a Calories screen kept open kept the old target.
     @Observable
     final class Changes {
-        fileprivate var count = 0
+        fileprivate var count = 0 {
+            // The Calories widget shows the target too: republish it (once, after a run of changes).
+            didSet { scheduleWidget() }
+        }
+        @ObservationIgnored private var pending = false
+
+        private func scheduleWidget() {
+            guard !pending else { return }
+            pending = true
+            Task { @MainActor in
+                self.pending = false
+                await TBCaloriesWidgetPublisher.publishNow(force: false)
+            }
+        }
     }
     static let changes = Changes()
 
