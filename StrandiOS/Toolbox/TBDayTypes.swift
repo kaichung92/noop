@@ -320,8 +320,14 @@ struct TBDayPlanner {
     /// The day's plan. Nil when day types are off.
     func day(_ key: String) -> TBPlannedDay? {
         guard isOn else { return nil }
+        let (type, auto) = store.type(on: key, today: data.todayKey())
+        return day(key, as: type, auto: auto)
+    }
+
+    /// The day's plan if it were `type`: what the type picker shows beside each choice.
+    func day(_ key: String, as type: TBDayType, auto: Bool = false) -> TBPlannedDay? {
+        guard isOn else { return nil }
         let today = data.todayKey()
-        let (type, auto) = store.type(on: key, today: today)
         let s = store.settings(type)
         let base = TBEnergyTarget.deficit
         var deficit: Double?
@@ -453,10 +459,13 @@ struct TBDayTypeBadge: View {
     }
 }
 
-/// The chip at the top of the Food screen: the day's type, tap to change it.
+/// The chip at the top of the Food screen: the day's type as its letter and icon (a wand when it was
+/// picked automatically), tap to change it. The menu shows what each type would set for the day.
 struct TBDayTypeChip: View {
     let key: String
     let planned: TBPlannedDay
+    /// "2,330 kcal · 120 g protein" for a type on this day, or nil when there's no burn to build on.
+    var targets: (TBDayType) -> String? = { _ in nil }
     var onSettings: () -> Void
     var onRange: () -> Void
     @State private var store = TBDayTypeStore.shared
@@ -473,20 +482,27 @@ struct TBDayTypeChip: View {
                 Button {
                     store.assignments[key] = t
                 } label: {
-                    Label("\(t.letter) · \(t.title)", systemImage: !planned.auto && planned.type == t ? "checkmark" : t.icon)
+                    Label {
+                        Text(t.title)
+                        if let line = targets(t) { Text(line) }
+                    } icon: {
+                        Image(systemName: !planned.auto && planned.type == t ? "checkmark" : t.icon)
+                    }
                 }
             }
             Divider()
             Button("Set several days…", systemImage: "calendar", action: onRange)
             Button("Day type settings…", systemImage: "slider.horizontal.3", action: onSettings)
         } label: {
-            HStack(spacing: 6) {
-                TBDayTypeBadge(type: planned.type, size: 20)
-                Text("\(planned.type.title) day").font(.subheadline.weight(.semibold)).foregroundColor(.tbText)
-                if planned.auto { Text("auto").font(.caption).foregroundColor(.tbMuted) }
+            HStack(spacing: 7) {
+                TBDayTypeBadge(type: planned.type, size: 22)
+                Image(systemName: planned.type.icon).font(.system(size: 13, weight: .semibold)).foregroundColor(planned.type.color)
+                if planned.auto {
+                    Image(systemName: "wand.and.stars").font(.system(size: 11)).foregroundColor(.tbMuted)
+                }
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(.tbMuted)
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, 8).padding(.vertical, 5)
             .background(Capsule().fill(planned.type.color.opacity(0.14)))
         }
         .accessibilityLabel("Day type: \(planned.type.title)\(planned.auto ? ", automatic" : ""). Change")

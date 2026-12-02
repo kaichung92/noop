@@ -342,7 +342,14 @@ struct TBFoodView: View {
 
             if let planned {
                 HStack {
-                    TBDayTypeChip(key: dayKey, planned: planned, onSettings: { sheet = .dayTypes }, onRange: { sheet = .dayRange })
+                    TBDayTypeChip(key: dayKey, planned: planned, targets: { t in
+                        let planner = TBDayPlanner(data: data)
+                        guard let p = planner.day(dayKey, as: t) else { return nil }
+                        let protein = p.isFast ? "" : " · \(tbFmt0(p.protein)) g protein"
+                        if p.isOpen { return "No limit" + protein }
+                        guard let kcal = p.isFast ? 0 : projected.flatMap({ p.kcalTarget(burn: $0) }) else { return nil }
+                        return "\(tbFmt0(kcal)) kcal" + protein
+                    }, onSettings: { sheet = .dayTypes }, onRange: { sheet = .dayRange })
                     Spacer()
                     if planned.isFast, isShowingToday, let h = TBFasting.hours() {
                         Label("Fasted \(TBFasting.hoursText(h))", systemImage: "hourglass")
