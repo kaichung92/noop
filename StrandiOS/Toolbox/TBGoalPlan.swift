@@ -413,6 +413,11 @@ final class TBGoalReviewer {
         if now.source != .none {
             todayLine += ", \(tbFmt0(now.outKcal)) kcal burned so far"
             let burn = data.targetBurn(now, calibration: cal)
+            // NOOP's day ends at sleep, so today's burn is what's burned so far plus rest until bedtime.
+            if let app = AppModel.shared {
+                todayLine += ", about \(tbFmt0(burn)) kcal expected by bedtime (usual bedtime "
+                    + "\(TBBurnForecast.bedtimeText(app.repo.sleeps)); tonight's sleep counts toward tomorrow)"
+            }
             let planned = TBDayPlanner(data: data).day(now.day)
             if planned?.isOpen == true {
                 todayLine += ", today is a cheat day with no limit"
