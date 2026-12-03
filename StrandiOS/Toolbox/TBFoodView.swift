@@ -49,6 +49,9 @@ struct TBFoodView: View {
             Section { summary }
                 .listRowBackground(Color.tbCard)
 
+            Section { TBWeekBudgetCard(data: data) { pickedDay = $0 } }
+                .listRowBackground(Color.tbCard)
+
             if !plannedItems.isEmpty || isFuture {
                 Section {
                     if plannedItems.isEmpty {
