@@ -93,8 +93,8 @@ enum TBCoachActions {
     false} records sets. "replace": true swaps all of that exercise's sets that day, to fix mistakes. \
     Bodyweight exercises use weight 0.
     - log_cardio: {"date": d, "exercise": name, "minutes": number, "km": number, "speed": km/h, \
-    "incline": percent, "level": number, "steps": number, "hr": average bpm, "kcal": number}; only \
-    minutes is required.
+    "incline": percent, "level": number, "steps": number, "hr": average bpm, "kcal": number}. Give \
+    minutes, or km / steps / kcal when the user gave no time ("log a 4 km run"): never invent a time.
     - delete_set: {"date": d, "exercise": name, "set_number": number} (1 is the first set).
     - remove_exercise: {"date": d, "exercise": name} removes it and its sets from that day.
     - update_workout_exercise: {"date": d, "exercise": name, "target": sets or minutes, "note": text}
@@ -269,6 +269,13 @@ struct TBCoachAction: Decodable {
     var replace: Bool?
     var minutes: Double?
     var km: Double?
+    /// Other names models use for a cardio entry's distance (km) and time (minutes); folded into km and
+    /// minutes on decode.
+    var distanceKm: Double?
+    var distance: Double?
+    var durationMin: Double?
+    var durationMinutes: Double?
+    var duration: Double?
     var speed: Double?
     var incline: Double?
     var level: Double?
@@ -374,6 +381,8 @@ struct TBCoachAction: Decodable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let data = json.data(using: .utf8),
               var action = try? decoder.decode(TBCoachAction.self, from: data) else { return nil }
+        action.km = action.km ?? action.distanceKm ?? action.distance
+        action.minutes = action.minutes ?? action.durationMin ?? action.durationMinutes ?? action.duration
         if action.type == nil { action.type = action.inferredType }
         return action.isValid ? action : nil
     }
@@ -385,7 +394,7 @@ struct TBCoachAction: Decodable {
     private var inferredType: String? {
         if dayType != nil { return kcalChange != nil || proteinPerKg != nil || fatPercent != nil ? "edit_day_type" : "set_day_type" }
         if exercise != nil && sets != nil { return "log_sets" }
-        if exercise != nil && minutes != nil { return "log_cardio" }
+        if exercise != nil && (minutes != nil || km != nil || steps != nil) { return "log_cardio" }
         if grams != nil { return "set_protein" }
         if followGoal != nil || kcal != nil { return "set_deficit" }
         if items != nil { return "log_food" }
@@ -425,7 +434,11 @@ struct TBCoachAction: Decodable {
         case "log_sets":
             return f(exercise) && sets?.isEmpty == false
                 && sets!.allSatisfy { (0...600).contains($0.weight) && (1...100).contains($0.reps) }
-        case "log_cardio": return f(exercise) && minutes.map { (1...600).contains($0) } == true && Self.within(hr, 30...230)
+        // A time, or failing that a distance, steps or calories: "log a 4 km run" has no time to give.
+        case "log_cardio":
+            let measured = minutes.map { (1...600).contains($0) }
+                ?? (km.map { $0 > 0 } == true || steps.map { $0 > 0 } == true || kcal.map { $0 > 0 } == true)
+            return f(exercise) && measured && Self.within(hr, 30...230)
         case "delete_set": return f(exercise) && setNumber.map { $0 >= 1 } == true
         case "remove_exercise": return f(exercise)
         case "update_workout_exercise": return f(exercise) && (target != nil || note != nil) && Self.within(target, 1...60)
@@ -706,7 +719,7 @@ struct TBCoachAction: Decodable {
             p.title = "Log cardio · \(dayLabel)"
             p.applyLabel = "Log"
             p.headline = gym.resolvedName(exercise ?? "")
-            p.rows.append(.init("Time", to: "\(tbFmt0(minutes ?? 0)) min"))
+            if let m = minutes { p.rows.append(.init("Time", to: TBGymStore.minutesText(m))) }
             for (field, v) in cardioValues.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
                 p.rows.append(.init(field.title, to: tbFmt1(v)))
             }

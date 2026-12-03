@@ -412,7 +412,7 @@ struct TBGymView: View {
         let done = l.cardio.reduce(0) { $0 + $1.minutes }
         let last = gym.cardioHistory(l.name).last(where: { $0.0 < dayKey })
         if let t = l.target {
-            Text(done >= Double(t) ? "All \(t) min done" : "\(TBGymStore.minutesText(done)) of \(t) min")
+            Text(TBGymStore.reachedTarget(l) ? "All \(t) min done" : "\(TBGymStore.minutesText(done)) of \(t) min")
                 .font(.system(size: 15, weight: .semibold)).monospacedDigit()
                 .foregroundColor(done >= Double(t) ? .tbProteinC : .tbText)
                 .padding(.top, 10)

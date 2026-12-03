@@ -719,7 +719,9 @@ final class TBGymStore {
 
     /// "30 min · 12% incline · 5 km/h · 2.5 km"
     static func boutText(_ b: TBCardioBout) -> String {
-        ([minutesText(b.minutes)] + TBCardioField.allCases.compactMap { f in b.values[f].map { fieldText(f, $0) } })
+        // A bout logged by distance alone has no time (0): leave it out rather than print "0 min".
+        ((b.minutes > 0 ? [minutesText(b.minutes)] : [])
+            + TBCardioField.allCases.compactMap { f in b.values[f].map { fieldText(f, $0) } })
             .joined(separator: " · ")
     }
 }
@@ -742,8 +744,12 @@ enum TBGymFinished {
     }
 
     /// Whether `l` has reached its planned sets (weights) or minutes (cardio, or any entry without a plan).
+    /// A cardio bout logged without a time (distance only) counts as done: there are no minutes to compare.
     static func reachedTarget(_ l: TBExerciseLog) -> Bool {
-        if !l.cardio.isEmpty { return l.target.map { l.cardio.reduce(0) { $0 + $1.minutes } >= Double($0) } ?? true }
+        if !l.cardio.isEmpty {
+            if l.cardio.contains(where: { $0.minutes <= 0 }) { return true }
+            return l.target.map { l.cardio.reduce(0) { $0 + $1.minutes } >= Double($0) } ?? true
+        }
         return l.target.map { l.sets.count >= $0 } ?? false
     }
 
