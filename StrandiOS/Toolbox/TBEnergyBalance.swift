@@ -68,7 +68,12 @@ enum TBEnergyMath {
         if let a = appleKcal { out = a; source = .appleHealth }
         else if let n = noopKcal { out = n; source = .noop }
         else { out = 0; source = .none }
-        let projected = isToday ? (restLeft.map { out + $0 } ?? max(out, typicalKcal ?? out)) : out
+        // Today without a NOOP figure yet (no sync, or NOOP still working it out): the usual burn, not rest
+        // alone, which counted a few minutes to bedtime as the whole day and showed a huge surplus.
+        let projected: Double
+        if !isToday { projected = out }
+        else if source == .none { projected = typicalKcal ?? 0 }
+        else { projected = restLeft.map { out + $0 } ?? max(out, typicalKcal ?? out) }
         return TBEnergyDay(day: key, inKcal: inKcal, outKcal: out, projectedOutKcal: projected,
                            source: source, isToday: isToday)
     }
