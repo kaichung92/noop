@@ -31,11 +31,6 @@ enum TBCaloriesWidgetPublisher {
             fatG: entries.reduce(0) { $0 + ($1.fat ?? 0) },
             updated: Date(),
             burnKcal: burn, deficitKcal: deficit, outKnown: today.source != .none)
-        // Never replace a known burn with an unknown one for the same day: at launch the app can publish
-        // before NOOP's days have loaded, which left the widget on "— out" with a nonsense landing.
-        if !snap.outKnown, let prev = last ?? CaloriesWidgetData.load(), prev.day == snap.day, prev.outKnown {
-            return
-        }
         // Ignore changes under 1 kcal / 1 g and the timestamp, so redraws don't reload the widget.
         if !force, let last, last.day == snap.day,
            abs(last.inKcal - snap.inKcal) < 1, abs(last.outKcal - snap.outKcal) < 1,
