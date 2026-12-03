@@ -1242,14 +1242,23 @@ private struct CoachComposerTextView: UIViewRepresentable {
         view.tintColor = UIColor(StrandPalette.accent)
         view.textContainerInset = Self.inset
         view.textContainer.lineFragmentPadding = 0
-        view.isScrollEnabled = false
+        // Always scrollable: the height is set from the text (below), so up to five lines it never needs
+        // to scroll, and past five it already can. Switching scrolling on and off mid-layout clipped the
+        // last line and lost the cursor.
+        view.isScrollEnabled = true
+        view.alwaysBounceVertical = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
-        if view.text != text { view.text = text }
+        if view.text != text {
+            view.text = text
+            // Set from outside (cleared after sending, or a suggestion): show its start.
+            view.setContentOffset(.zero, animated: false)
+        }
         if focused, !view.isFirstResponder {
             DispatchQueue.main.async { view.becomeFirstResponder() }
         } else if !focused, view.isFirstResponder {
@@ -1257,19 +1266,17 @@ private struct CoachComposerTextView: UIViewRepresentable {
         }
     }
 
-    /// As tall as the text, up to `maxLines`; past that the view scrolls.
+    /// As tall as the text, up to `maxLines`; past that the view scrolls. Takes whatever width it is
+    /// offered; asked without one (SwiftUI measuring), it answers with its current width so the row
+    /// does not shrink it.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? 240
+        let offered = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let width = offered ?? (view.bounds.width > 0 ? view.bounds.width : 240)
         let fit = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let limit = (view.font?.lineHeight ?? 20) * Self.maxLines + Self.inset.top + Self.inset.bottom
-        let scrolls = fit > limit
-        if view.isScrollEnabled != scrolls {
-            DispatchQueue.main.async {
-                view.isScrollEnabled = scrolls
-                if scrolls { view.scrollRangeToVisible(view.selectedRange) }
-            }
-        }
-        return CGSize(width: width, height: min(fit, limit))
+        let lineHeight = view.font?.lineHeight ?? 20
+        let limit = lineHeight * Self.maxLines + Self.inset.top + Self.inset.bottom
+        let minimum = lineHeight + Self.inset.top + Self.inset.bottom
+        return CGSize(width: width, height: min(max(fit, minimum), limit).rounded(.up))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -1278,7 +1285,8 @@ private struct CoachComposerTextView: UIViewRepresentable {
 
         func textViewDidChange(_ view: UITextView) {
             parent.text = view.text
-            if view.isScrollEnabled { view.scrollRangeToVisible(view.selectedRange) }
+            // Keep the cursor in sight once the text is taller than the box (after the resize lands).
+            DispatchQueue.main.async { view.scrollRangeToVisible(view.selectedRange) }
         }
 
         func textViewDidBeginEditing(_ view: UITextView) {
