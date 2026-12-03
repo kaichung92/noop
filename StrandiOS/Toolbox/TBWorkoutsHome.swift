@@ -244,26 +244,34 @@ struct TBWorkoutsHomeView: View {
                     // The day's diet type (T, R, L, C, F, H), so this strip reads like the Food screen's week.
                     let dayType: TBDayType? = TBDayTypeStore.shared.enabled
                         ? TBDayTypeStore.shared.type(on: k, today: TBDay.todayKey()).type : nil
-                    VStack(spacing: 4) {
-                        Text(d.formatted(.dateTime.weekday(.narrow))).font(.caption2).foregroundColor(.tbMuted)
-                        ZStack {
-                            Circle().fill(lifted ? Color.tbGold : cardio ? Self.cardioColor
-                                          : dayType.map { $0.color.opacity(0.18) } ?? Color.tbTrack)
-                            if lifted || cardio {
-                                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(.tbOnGold)
-                            } else if let dayType {
-                                Text(dayType.letter).font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundColor(dayType.color)
+                    Menu {
+                        dayMenu(d, key: k, logs: logs)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Text(d.formatted(.dateTime.weekday(.narrow))).font(.caption2).foregroundColor(.tbMuted)
+                            ZStack {
+                                Circle().fill(lifted ? Color.tbGold : cardio ? Self.cardioColor
+                                              : dayType.map { $0.color.opacity(0.18) } ?? Color.tbTrack)
+                                if lifted || cardio {
+                                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(.tbOnGold)
+                                } else if let dayType {
+                                    Text(dayType.letter).font(.system(size: 12, weight: .bold, design: .rounded))
+                                        .foregroundColor(dayType.color)
+                                }
+                                if isToday && !(lifted || cardio) {
+                                    Circle().strokeBorder(dayType?.color ?? Color.tbGold, lineWidth: 1.2)
+                                }
                             }
-                            if isToday && !(lifted || cardio) {
-                                Circle().strokeBorder(dayType?.color ?? Color.tbGold, lineWidth: 1.2)
-                            }
+                            .frame(width: 28, height: 28)
+                            // A workout added ahead and not trained yet.
+                            Circle().fill(logs.isEmpty || lifted || cardio ? Color.clear : Color.tbGold)
+                                .frame(width: 5, height: 5)
                         }
-                        .frame(width: 28, height: 28)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { if !logs.isEmpty || isToday { openDay = d } }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.top, 8)
@@ -287,6 +295,50 @@ struct TBWorkoutsHomeView: View {
         }
         .padding(16)
         .background(NoopPanelSurface(cornerRadius: 22))
+    }
+
+    /// A day's menu in the week strip: open its log, add a plan day (or a blank workout) to it, ahead of
+    /// time too, and set its day type.
+    @ViewBuilder
+    private func dayMenu(_ d: Date, key k: String, logs: [TBExerciseLog]) -> some View {
+        Section(d.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))) {
+            if !logs.isEmpty {
+                Button { openDay = d } label: { Label("Open log", systemImage: "list.bullet.clipboard") }
+            }
+            if let plan = gym.activePlan, !plan.days.isEmpty {
+                Menu {
+                    ForEach(Array(plan.days.enumerated()), id: \.offset) { i, day in
+                        Button(day.name) {
+                            // Only today's start moves the plan on; a day planned ahead moves it once trained.
+                            gym.startPlanDay(i, on: d, advance: k == todayKey)
+                            openDay = d
+                        }
+                    }
+                    Button { openDay = d } label: { Label("Blank workout", systemImage: "square.dashed") }
+                } label: {
+                    Label(logs.isEmpty ? (k > todayKey ? "Plan a workout" : "Add a workout") : "Add from plan",
+                          systemImage: "plus")
+                }
+            } else if logs.isEmpty {
+                Button { openDay = d } label: {
+                    Label(k > todayKey ? "Plan a workout" : "Add a workout", systemImage: "plus")
+                }
+            }
+        }
+        let types = TBDayTypeStore.shared
+        if types.enabled {
+            let current = types.type(on: k, today: TBDay.todayKey())
+            Section("Day type") {
+                Button { types.assignments[k] = nil } label: {
+                    Label("Automatic", systemImage: current.auto ? "checkmark" : "arrow.uturn.backward")
+                }
+                ForEach(TBDayType.allCases) { t in
+                    Button { types.assignments[k] = t } label: {
+                        Label(t.title, systemImage: !current.auto && current.type == t ? "checkmark" : t.icon)
+                    }
+                }
+            }
+        }
     }
 
     /// The active plan's days: done this week (a workout matched it), next, or still to come.

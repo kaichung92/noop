@@ -221,7 +221,8 @@ final class TBDayTypeStore {
         for back in 1...28 {
             guard let d = Calendar.current.date(byAdding: .day, value: -back, to: today) else { continue }
             let logs = gym.workouts[TBGymStore.key(d)] ?? []
-            if logs.contains(where: { !$0.sets.isEmpty || !$0.cardio.isEmpty }) { counts[Self.weekdayIndex(d)] += 1 }
+            // Lifting days only: cardio alone is a rest day's recovery, not training.
+            if logs.contains(where: { !$0.sets.isEmpty }) { counts[Self.weekdayIndex(d)] += 1 }
         }
         if counts.contains(where: { $0 >= 2 }) { return counts.map { $0 >= 2 ? .training : .rest } }
         let order = [0, 1, 3, 4, 2, 5, 6]
@@ -239,10 +240,13 @@ final class TBDayTypeStore {
     /// and later follow the week pattern until a session is logged.
     func type(on key: String, today: String) -> (type: TBDayType, auto: Bool) {
         if let t = assignments[key] { return (t, false) }
-        let logs = TBGymStore.shared.workouts[key] ?? []
-        if logs.contains(where: { !$0.sets.isEmpty || !$0.cardio.isEmpty }) { return (.training, true) }
-        // A workout planned for today or later makes it a training day.
-        if key >= today && !logs.isEmpty { return (.training, true) }
+        let gym = TBGymStore.shared
+        let logs = gym.workouts[key] ?? []
+        // Lifting makes a training day. Cardio alone (a walk, an easy run) keeps a rest day a rest day: its
+        // burn is already counted, so it needs no Training bump. Set the day by hand to treat it otherwise.
+        if logs.contains(where: { !$0.sets.isEmpty }) { return (.training, true) }
+        // A lifting workout planned for today or later makes it a training day.
+        if key >= today && logs.contains(where: { !gym.exercise($0.name).isCardio }) { return (.training, true) }
         if useEffort, let strain = AppModel.shared?.repo.days.first(where: { $0.day == key })?.strain {
             // WHOOP's 0–21 strain scale, or NOOP's 0–100 effort when that is what is stored.
             if strain > 21 ? strain >= 55 : strain >= 12 { return (.training, true) }

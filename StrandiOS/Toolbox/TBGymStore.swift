@@ -695,8 +695,9 @@ final class TBGymStore {
         planLastDayKey = Self.key(Date())
     }
 
-    /// Adds a plan day's exercises to `day`'s workout, with their targets, and moves the plan on.
-    func startPlanDay(_ index: Int, on day: Date) {
+    /// Adds a plan day's exercises to `day`'s workout, with their targets, and moves the plan on (not when
+    /// `advance` is false: a workout planned ahead moves it on once it is trained, by matching).
+    func startPlanDay(_ index: Int, on day: Date, advance: Bool = true) {
         guard let plan = activePlan, plan.days.indices.contains(index) else { return }
         var logs = workout(day)
         for item in plan.days[index].items {
@@ -704,6 +705,7 @@ final class TBGymStore {
             else { logs.append(TBExerciseLog(name: item.name, target: item.target)) }
         }
         setWorkout(logs, on: day)
+        guard advance else { return }
         planLastDay = index
         planLastDayKey = Self.key(day)
     }
