@@ -109,8 +109,9 @@ struct TBWeekBudgetCard: View {
         GeometryReader { geo in
             let w = geo.size.width
             let scale = max(week.aim, week.projected, week.done, 1)
-            let solid = max(week.done, 0) / scale * w
-            let striped = max(week.remaining, 0) / scale * w
+            let solid = w * CGFloat(max(week.done, 0) / scale)
+            let striped = w * CGFloat(max(week.remaining, 0) / scale)
+            let aimX = w * CGFloat(min(week.aim / scale, 1))
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.tbTrack)
                 HStack(spacing: 0) {
@@ -122,7 +123,7 @@ struct TBWeekBudgetCard: View {
                 .clipShape(Capsule())
                 // The week's aim.
                 Capsule().fill(Color.tbText)
-                    .frame(width: 2, height: 16).offset(x: min(week.aim / scale * w, w) - 1)
+                    .frame(width: 2, height: 16).offset(x: aimX - 1)
             }
         }
         .frame(height: 10)

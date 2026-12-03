@@ -332,7 +332,7 @@ struct TBWorkoutsHomeView: View {
         let planned = Set((gym.activePlan?.days ?? []).flatMap(\.items).map { gym.exercise($0.name).muscle })
         let shown = TBGymStore.muscles.filter { $0 != "Cardio" && (counts[$0] != nil || planned.contains($0)) }
         if !shown.isEmpty {
-            let scale = 30.0
+            let scale: CGFloat = 30
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Sets per muscle").font(.caption).foregroundColor(.tbMuted)
@@ -341,6 +341,7 @@ struct TBWorkoutsHomeView: View {
                 }
                 ForEach(shown, id: \.self) { m in
                     let n = counts[m] ?? 0
+                    let filled: CGFloat = min(CGFloat(n), scale) / scale
                     HStack(spacing: 8) {
                         Text(m).font(.caption).foregroundColor(.tbText).frame(width: 70, alignment: .leading)
                         GeometryReader { geo in
@@ -350,7 +351,7 @@ struct TBWorkoutsHomeView: View {
                                 Rectangle().fill(Color.tbProteinC.opacity(0.15))
                                     .frame(width: w * 10 / scale).offset(x: w * 10 / scale)
                                 Capsule().fill(n >= 10 ? Color.tbProteinC : Color.tbGold)
-                                    .frame(width: max(w * min(Double(n), scale) / scale, n > 0 ? 6 : 0))
+                                    .frame(width: max(w * filled, n > 0 ? 6 : 0))
                             }
                         }
                         .frame(height: 7)
