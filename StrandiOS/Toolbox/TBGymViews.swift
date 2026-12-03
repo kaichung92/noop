@@ -679,9 +679,7 @@ struct TBGymView: View {
     }
 
     private var defaultPlanName: String {
-        if let plan = gym.activePlan, gym.planLastDay >= 0, plan.days.indices.contains(gym.planLastDay) {
-            return plan.days[gym.planLastDay].name
-        }
+        if let plan = gym.activePlan, let i = gym.planDayIndex(matching: gym.workout(day)) { return plan.days[i].name }
         return "\(day.formatted(.dateTime.weekday(.wide))) workout"
     }
 

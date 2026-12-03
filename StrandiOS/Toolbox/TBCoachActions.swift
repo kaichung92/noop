@@ -1284,10 +1284,12 @@ struct TBCoachAction: Decodable {
     @MainActor private static func gymPlansSnapshot() -> () -> Void {
         let gym = TBGymStore.shared
         let plans = gym.customPlans, active = gym.activePlanID, last = gym.planLastDay, library = gym.customExercises
+        let lastKey = gym.planLastDayKey
         return {
             gym.customPlans = plans
             gym.activePlanID = active
             gym.planLastDay = last
+            gym.planLastDayKey = lastKey
             gym.customExercises = library
         }
     }
