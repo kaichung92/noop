@@ -232,14 +232,15 @@ enum TBBurnForecast {
         return (times[times.count / 2] + 720) % 1_440
     }
 
-    /// Hours from `now` to tonight's usual bedtime (0 once it has passed).
-    static func hoursToBedtime(_ sleeps: [CachedSleepSession], now: Date = Date()) -> Double {
+    /// Hours from `from` (default `now`) to tonight's usual bedtime (0 once it has passed). Tonight is the
+    /// evening of `now`, so an earlier `from` only lengthens the stretch.
+    static func hoursToBedtime(_ sleeps: [CachedSleepSession], now: Date = Date(), from: Date? = nil) -> Double {
         let cal = Calendar.current
         // Before 04:00 it is still the evening that started yesterday.
         let evening = cal.component(.hour, from: now) < 4 ? cal.date(byAdding: .day, value: -1, to: now) ?? now : now
         let noon = cal.date(bySettingHour: 12, minute: 0, second: 0, of: evening) ?? now
         let bed = noon.addingTimeInterval(TimeInterval(((usualBedtime(sleeps, now: now) - 720 + 1_440) % 1_440) * 60))
-        return max(bed.timeIntervalSince(now) / 3_600, 0)
+        return max(bed.timeIntervalSince(min(from ?? now, now)) / 3_600, 0)
     }
 
     /// Tonight's usual bedtime as a time, for labels ("23:30").
@@ -248,9 +249,20 @@ enum TBBurnForecast {
         return String(format: "%02d:%02d", m / 60, m % 60)
     }
 
-    /// Resting kcal still to burn before tonight's bedtime.
-    static func restLeft(profile: ProfileStore, sleeps: [CachedSleepSession], now: Date = Date()) -> Double {
-        restingPerHour(profile) * hoursToBedtime(sleeps, now: now)
+    /// Resting kcal still to burn before tonight's bedtime. `from` is where the burn figure stops: the last
+    /// strap sync, when NOOP's own figure hasn't caught up yet, so the hours since then are counted too.
+    static func restLeft(profile: ProfileStore, sleeps: [CachedSleepSession], now: Date = Date(),
+                         from: Date? = nil) -> Double {
+        restingPerHour(profile) * hoursToBedtime(sleeps, now: now, from: from)
+    }
+
+    /// Where NOOP's own burn figure for today stops: the last finished strap sync, no more than 12 hours back
+    /// (an older one means today's figure didn't come from it). Nil when there is none to go by.
+    static func noopBurnStops(now: Date = Date()) -> Date? {
+        guard let ts = AppModel.shared?.live.lastSyncedAt else { return nil }
+        let at = Date(timeIntervalSince1970: ts)
+        guard at < now, now.timeIntervalSince(at) <= 12 * 3_600 else { return nil }
+        return at
     }
 }
 
@@ -308,7 +320,11 @@ struct TBEnergyData {
                 .map { energy(on: $0, todayKey: todayKey, sources: sources, typical: nil) }
         }
         let typical = TBEnergyMath.typical(all)
-        let restLeft = TBBurnForecast.restLeft(profile: profile, sleeps: repo.sleeps, now: now)
+        // NOOP's own figure only runs to the last strap sync, so its resting burn counts from there; Apple
+        // Health's runs to now.
+        let noopToday = sources.apple[todayKey] == nil && sources.noop[todayKey] != nil
+        let restLeft = TBBurnForecast.restLeft(profile: profile, sleeps: repo.sleeps, now: now,
+                                               from: noopToday ? TBBurnForecast.noopBurnStops(now: now) : nil)
         return all.suffix(count).map { d in
             d.isToday ? energy(on: TBDay.date(d.day) ?? base, todayKey: todayKey, sources: sources, typical: typical,
                                restLeft: restLeft) : d
