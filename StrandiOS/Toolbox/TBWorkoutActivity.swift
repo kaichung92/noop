@@ -4,7 +4,7 @@ import ActivityKit
 /// Toolbox (fork): the gym log's session on the Lock Screen, in Notification Center and in the Dynamic
 /// Island. It rides NOOP's own Lift Log banner (`LiftActivityAttributes`, `LiftLiveActivityController`):
 /// when no Lift Log session is running, the app shows this one instead, with the exercise you're on, the
-/// set, the rest counting down to the end of its window (0:00 once heart rate says you're ready), what's
+/// set, the time rested so far counting up, what's
 /// next, and the heart rate. The banner's clocks tick on their own; the app pushes only when something
 /// changes, and the gym log posts `changed` whenever it does.
 @MainActor
@@ -70,19 +70,12 @@ enum TBWorkoutActivity {
             next = logs.isEmpty ? "" : "\(doneCount) of \(logs.count) done"
         }
 
-        // Resting: count down to the end of the rest window, or 0:00 once the rest is over. Working: count
-        // up from the session's start.
+        // Resting: count UP from the rest's start, the time rested so far, the same as the in-app rest bar
+        // (Kai, 6 Dec: "how long I have rested instead of how long more to rest"). With no end date the
+        // widget's clock counts up; "Ready for set N" in the status says when heart rate says go. Working:
+        // count up from the session's start.
         let stageStart = resting ? (restStart ?? now) : (TBSessionTimer.startDate(today) ?? now)
-        var restEnds: Date?
-        if resting, let start = restStart {
-            if let r = rest, let doneAt = r.doneAt {
-                restEnds = min(doneAt, start)   // a range wholly in the past reads 0:00
-            } else if let r = rest, r.maxRest > 0 {
-                restEnds = start.addingTimeInterval(r.maxRest)
-            } else if let s = TBRestSettings.mode.seconds {
-                restEnds = start.addingTimeInterval(s)
-            }
-        }
+        let restEnds: Date? = nil
         return LiftActivityAttributes.ContentState(
             isResting: resting, exercise: exercise, status: status, detail: detail, bpm: bpm, next: next,
             stageStartedAt: stageStart, restEndsAt: restEnds)
