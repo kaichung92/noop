@@ -456,7 +456,9 @@ final class TBRestCoach {
         stoppedRest = r
         rest = nil
         TBRestTimer.stop()
-        cancelNotification()
+        // The rest's "Rest's up" alert stays booked: if the climb was a walk to the rack and not a set, it
+        // still comes when the rest would have ended. A set that ends books the next rest's in its place,
+        // and logging the set cancels it.
         // The set is on the exercise you rested from, unless that one is done: then it's the next one still
         // to do, the same exercise the Live Activity moves on to.
         let gym = TBGymStore.shared
