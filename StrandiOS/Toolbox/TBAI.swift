@@ -352,6 +352,10 @@ struct TBAIEstimateView: View {
     var startWithCamera = false
     /// Open the photo library straight away (the widget's Gallery button).
     var startWithGallery = false
+    /// Photos already taken (the widget's Snap opens the camera first and lands here with them).
+    var photos: [UIImage] = []
+    /// Photos already picked from the library (the widget's Gallery), loaded on arrival.
+    var photoPicks: [PhotosPickerItem] = []
     @Environment(TBCalorieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
@@ -563,6 +567,9 @@ struct TBAIEstimateView: View {
             .onChange(of: picks) { _, newPicks in loadPhotos(newPicks) }
             .onAppear {
                 meal = store.mealForNextAdd ?? .forTime()
+                if images.isEmpty, picks.isEmpty {
+                    if !photos.isEmpty { images = photos } else if !photoPicks.isEmpty { picks = photoPicks }
+                }
                 if startWithGallery, !openedCamera {
                     openedCamera = true
                     Task { @MainActor in

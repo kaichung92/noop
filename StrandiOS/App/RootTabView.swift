@@ -270,15 +270,13 @@ struct RootTabView: View {
             pillarScreen(dest)
         }
         // Toolbox (fork): the Calories widget's buttons, the hub's food buttons and the Toolbox hold menu
-        // open the Calories screen here, as a sheet over the Toolbox tab.
-        .sheet(item: $foodLinks.pending) { action in
-            TBFoodLinkSheet(action: action)
-        }
-        .onChange(of: foodLinks.pending) { _, action in
-            if action != nil { selectedTab = 2 }
-        }
+        // open their destination directly (Snap → camera, Add → food search, Gallery → photo library).
+        .modifier(TBFoodLinkPresenter())
         // Toolbox (fork): a tap on the widget away from its buttons lands on the Toolbox hub, at its root.
-        .onChange(of: foodLinks.homeRequests) { _, _ in
+        // `initial`: the tap may have cold-launched NOOP before this shell appeared.
+        .onChange(of: foodLinks.homeRequested, initial: true) { _, requested in
+            guard requested else { return }
+            foodLinks.homeRequested = false
             selectedTab = 2
             tabPaths[2] = NavigationPath()
         }

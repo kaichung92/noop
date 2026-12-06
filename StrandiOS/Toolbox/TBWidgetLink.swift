@@ -1,5 +1,6 @@
 import SwiftUI
 import WidgetKit
+import PhotosUI
 import StrandDesign
 
 // MARK: - Publishing to the Calories widget
@@ -71,23 +72,23 @@ enum TBFoodLinkAction: String, Identifiable {
     }
 }
 
-/// Carries a widget tap from `onOpenURL` to the screen that presents the Calories sheet. Only touched
-/// from SwiftUI on the main thread; not actor-isolated so it can seed a view's `@State`.
+/// Carries a widget tap from `onOpenURL` to the tab shell, which opens what the tap names straight away.
+/// Only touched from SwiftUI on the main thread; not actor-isolated so it can seed a view's `@State`.
 @Observable
 final class TBFoodLinkRouter {
     static let shared = TBFoodLinkRouter()
     var pending: TBFoodLinkAction?
+    /// Set by a widget tap away from its buttons; the tab shell shows the Toolbox hub and clears it. A flag
+    /// rather than a counter, so a tap that cold-launches NOOP is still seen once the shell appears.
+    var homeRequested = false
 
     /// Returns true when `url` was a food link.
-    /// Bumped by a widget tap away from its buttons; the tab shell switches to the Toolbox hub on each change.
-    var homeRequests = 0
-
     @discardableResult
     func handle(_ url: URL) -> Bool {
         guard let action = TBFoodLinkAction(url: url) else { return false }
         if action == .home {
             pending = nil
-            homeRequests += 1
+            homeRequested = true
         } else {
             pending = action
         }
@@ -95,37 +96,83 @@ final class TBFoodLinkRouter {
     }
 }
 
-/// The Calories screen as a sheet, opened from the widget, optionally straight into an add option.
-struct TBFoodLinkSheet: View {
-    let action: TBFoodLinkAction
-    @Environment(\.dismiss) private var dismiss
+/// Opens a food link's destination directly over whatever is on screen: Snap goes straight to the camera,
+/// Gallery straight to the photo library (both then land on the AI estimate with the photos in), and Add,
+/// Quick add and AI estimate open their own sheet. Only `open` goes to the Calories screen, on the Toolbox
+/// tab. Used by the widget's buttons, the hub's food buttons and the Toolbox hold menu.
+struct TBFoodLinkPresenter: ViewModifier {
+    @State private var links = TBFoodLinkRouter.shared
+    @State private var camera = false
+    @State private var shots: [UIImage] = []
+    @State private var library = false
+    @State private var picks: [PhotosPickerItem] = []
+    @State private var route: Route?
 
-    var body: some View {
-        NavigationStack {
-            Group {
-                if let app = AppModel.shared {
-                    TBFoodView(repo: app.repo, profile: app.profile, initialSheet: initialSheet)
-                        .environment(TBCalorieStore.shared)
-                } else {
-                    ProgressView()
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-        }
+    /// The sheet a link ends on.
+    struct Route: Identifiable {
+        enum Kind { case add, quick, ai }
+        let id = UUID()
+        let kind: Kind
+        var photos: [UIImage] = []
+        var picks: [PhotosPickerItem] = []
     }
 
-    private var initialSheet: TBFoodView.Sheet? {
+    func body(content: Content) -> some View {
+        content
+            // `initial`: a tap that cold-launches NOOP is already pending when the shell appears.
+            .onChange(of: links.pending, initial: true) { _, action in
+                guard let action else { return }
+                links.pending = nil
+                open(action)
+            }
+            .fullScreenCover(isPresented: $camera, onDismiss: {
+                // Cancelling the camera leaves nothing open.
+                if !shots.isEmpty { route = Route(kind: .ai, photos: shots) }
+            }) {
+                TBCameraPicker { shots.append($0) }.ignoresSafeArea()
+            }
+            .photosPicker(isPresented: $library, selection: $picks, maxSelectionCount: 4, matching: .images)
+            .onChange(of: library) { _, showing in
+                guard !showing, !picks.isEmpty else { return }
+                let chosen = picks
+                // Let the photo library finish closing; a sheet presented during that is dropped.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(400))
+                    route = Route(kind: .ai, picks: chosen)
+                }
+            }
+            .sheet(item: $route) { r in
+                let day = TBDay.todayDate(AppModel.shared?.repo)
+                Group {
+                    switch r.kind {
+                    case .add: TBFoodPickerView(mode: .log(day: day))
+                    case .quick: TBQuickAddView(day: day)
+                    case .ai: TBAIEstimateView(day: day, photos: r.photos, photoPicks: r.picks)
+                    }
+                }
+                .environment(TBCalorieStore.shared)
+            }
+    }
+
+    private func open(_ action: TBFoodLinkAction) {
+        // A meal picked on the Calories screen earlier must not carry over to a widget add.
+        TBCalorieStore.shared.mealForNextAdd = nil
         switch action {
-        case .open: return nil
-        case .snap: return TBCameraPicker.isAvailable ? .aiCamera : .aiEstimate
-        case .ai: return .aiEstimate
-        case .add: return .addFood
-        case .quick: return .quickAdd
-        case .gallery: return .aiGallery
-        case .home: return nil
+        case .snap:
+            if TBCameraPicker.isAvailable {
+                shots = []
+                camera = true
+            } else {
+                route = Route(kind: .ai)
+            }
+        case .gallery:
+            picks = []
+            library = true
+        case .add: route = Route(kind: .add)
+        case .quick: route = Route(kind: .quick)
+        case .ai: route = Route(kind: .ai)
+        case .open: TBToolboxRouter.shared.open(.food)
+        case .home: break
         }
     }
 }
