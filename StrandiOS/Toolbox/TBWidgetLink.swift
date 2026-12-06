@@ -123,7 +123,16 @@ struct TBFoodLinkPresenter: ViewModifier {
             .onChange(of: links.pending, initial: true) { _, action in
                 guard let action else { return }
                 links.pending = nil
-                open(action)
+                // Something already up (Coach, a weigh-in, an earlier food sheet) would swallow the new sheet
+                // or camera: close it first, then open what the tap asked for once it has gone.
+                if Self.closePresented() {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(500))
+                        open(action)
+                    }
+                } else {
+                    open(action)
+                }
             }
             .fullScreenCover(isPresented: $camera, onDismiss: {
                 // Cancelling the camera leaves nothing open.
@@ -152,6 +161,20 @@ struct TBFoodLinkPresenter: ViewModifier {
                 }
                 .environment(TBCalorieStore.shared)
             }
+    }
+
+    /// Dismisses whatever is presented over the app's window, if anything. True when something was.
+    @MainActor
+    private static func closePresented() -> Bool {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+        guard let shown = window?.rootViewController?.presentedViewController, !shown.isBeingDismissed else {
+            return false
+        }
+        shown.presentingViewController?.dismiss(animated: true)
+        return true
     }
 
     private func open(_ action: TBFoodLinkAction) {
