@@ -131,6 +131,12 @@ struct TBToolboxHubView: View {
     @AppStorage(TBHubPrefs.smartKey) private var smartOrder = true
     @AppStorage(TBHubPrefs.weekKey) private var showWeek = true
     @State private var editing = false
+    /// The week section's zoom: one week, or a month calendar.
+    @State private var span: TBHubSpan = .week
+    /// The week shown: 0 = this week, -1 = last week, and so on.
+    @State private var weekOffset = 0
+    /// The month shown: 0 = this month, -1 = last month, and so on.
+    @State private var monthOffset = 0
 
     var body: some View {
         ScreenScaffold(title: "Toolbox",
@@ -260,24 +266,162 @@ struct TBToolboxHubView: View {
 
     private var weekSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("This week")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(StrandPalette.textPrimary)
-            if let app = AppModel.shared {
-                TBHubFoodWeek(repo: app.repo, profile: app.profile)
-            }
-            TBWorkoutsHomeView(parts: [.week], embedded: true).environment(gym)
-            TBHubWeightWeek().environment(bodyStore)
-            if bodyStore.plan != nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    tbCaps("Weekly review")
-                    TBGoalReviewCard().environment(bodyStore)
+            periodHeader
+            if span == .week {
+                if let app = AppModel.shared {
+                    TBHubFoodWeek(repo: app.repo, profile: app.profile, anchor: weekAnchor)
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(NoopPanelSurface(cornerRadius: 22))
+                TBWorkoutsHomeView(parts: [.week], embedded: true, weekOffset: weekOffset).environment(gym)
+                TBHubWeightWeek(weekOffset: weekOffset).environment(bodyStore)
+                if weekOffset == 0, bodyStore.plan != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        tbCaps("Weekly review")
+                        TBGoalReviewCard().environment(bodyStore)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(NoopPanelSurface(cornerRadius: 22))
+                }
+            } else if let app = AppModel.shared {
+                TBHubMonthView(repo: app.repo, profile: app.profile, monthOffset: monthOffset) { day in
+                    openWeek(containing: day)
+                }
             }
         }
+        // Pinch in to zoom out to the month, out to come back to the week.
+        .simultaneousGesture(
+            MagnifyGesture().onEnded { value in
+                if value.magnification < 0.8, span == .week { setSpan(.month) }
+                else if value.magnification > 1.25, span == .month { setSpan(.week) }
+            })
+        // A sideways swipe steps back (right) or forward (left).
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 30).onEnded { value in
+                let dx = value.translation.width, dy = value.translation.height
+                guard abs(dx) > 70, abs(dx) > abs(dy) * 2 else { return }
+                step(dx < 0 ? 1 : -1)
+            })
+    }
+
+    /// Week / Month, then ‹ the period › with a way back to now.
+    private var periodHeader: some View {
+        let offset = span == .week ? weekOffset : monthOffset
+        return VStack(spacing: 8) {
+            HStack {
+                Text(span == .week ? (weekOffset == 0 ? "This week" : "Week") : (monthOffset == 0 ? "This month" : "Month"))
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                Spacer(minLength: 8)
+                Picker("View", selection: Binding(get: { span }, set: { setSpan($0) })) {
+                    Text("Week").tag(TBHubSpan.week)
+                    Text("Month").tag(TBHubSpan.month)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+            }
+            HStack {
+                Button { step(-1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 36).contentShape(Rectangle())
+                }
+                .accessibilityLabel(span == .week ? "Previous week" : "Previous month")
+                Spacer(minLength: 4)
+                VStack(spacing: 1) {
+                    Text(periodTitle).font(.subheadline.weight(.semibold)).monospacedDigit().foregroundColor(.tbText)
+                    if offset != 0 {
+                        Button(span == .week ? "Back to this week" : "Back to this month") {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                if span == .week { weekOffset = 0 } else { monthOffset = 0 }
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(StrandPalette.accent)
+                    }
+                }
+                Spacer(minLength: 4)
+                Button { step(1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 44, height: 36).contentShape(Rectangle())
+                }
+                .disabled(offset >= 0)
+                .opacity(offset >= 0 ? 0.3 : 1)
+                .accessibilityLabel(span == .week ? "Next week" : "Next month")
+            }
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(StrandPalette.accent)
+            .buttonStyle(.plain)
+        }
+    }
+
+    private static var calendar: Calendar { TBHubCalendar.calendar }
+
+    /// The Monday the shown week starts on.
+    private var weekStart: Date {
+        let cal = Self.calendar
+        let start = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
+        return cal.date(byAdding: .weekOfYear, value: weekOffset, to: start) ?? start
+    }
+
+    /// A day key inside the shown week for the deficit budget; nil = the current week, as before.
+    private var weekAnchor: String? {
+        weekOffset == 0 ? nil : TBGymStore.key(weekStart)
+    }
+
+    private var periodTitle: String {
+        let cal = Self.calendar
+        if span == .month {
+            let start = cal.dateInterval(of: .month, for: Date())?.start ?? Date()
+            let month = cal.date(byAdding: .month, value: monthOffset, to: start) ?? start
+            return month.formatted(.dateTime.month(.wide).year())
+        }
+        let end = cal.date(byAdding: .day, value: 6, to: weekStart) ?? weekStart
+        let sameMonth = cal.component(.month, from: weekStart) == cal.component(.month, from: end)
+        let from = sameMonth ? weekStart.formatted(.dateTime.day()) : weekStart.formatted(.dateTime.day().month(.abbreviated))
+        return "\(from) – \(end.formatted(.dateTime.day().month(.abbreviated)))"
+    }
+
+    /// Steps the shown week or month; never past the current one.
+    private func step(_ by: Int) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            if span == .week { weekOffset = min(weekOffset + by, 0) } else { monthOffset = min(monthOffset + by, 0) }
+        }
+    }
+
+    /// Switching to Month shows the month of the week on screen; back to Week keeps the week.
+    private func setSpan(_ new: TBHubSpan) {
+        guard new != span else { return }
+        withAnimation(.easeOut(duration: 0.2)) {
+            if new == .month {
+                let cal = Self.calendar
+                let nowMonth = cal.dateInterval(of: .month, for: Date())?.start ?? Date()
+                let shownMonth = cal.dateInterval(of: .month, for: weekStart)?.start ?? nowMonth
+                monthOffset = min(cal.dateComponents([.month], from: nowMonth, to: shownMonth).month ?? 0, 0)
+            }
+            span = new
+        }
+    }
+
+    /// Zooms from the month into the week holding `day`.
+    private func openWeek(containing day: Date) {
+        let cal = Self.calendar
+        let now = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
+        let target = cal.dateInterval(of: .weekOfYear, for: day)?.start ?? now
+        let weeks = Int((target.timeIntervalSince(now) / (7 * 86_400)).rounded())
+        withAnimation(.easeOut(duration: 0.2)) {
+            weekOffset = min(weeks, 0)
+            span = .week
+        }
+    }
+}
+
+/// The hub's week section zoom.
+enum TBHubSpan: Hashable { case week, month }
+
+/// Weeks start on Monday on the hub, as on the Workouts screen.
+enum TBHubCalendar {
+    static var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.firstWeekday = 2
+        c.locale = .current
+        return c
     }
 }
 
@@ -336,17 +480,13 @@ private struct TBHubWeightCard: View {
 /// change, how many weigh-ins there were, and body fat when it was measured. Opens Body.
 private struct TBHubWeightWeek: View {
     @Environment(TBBodyStore.self) private var body_
-
-    private static var calendar: Calendar {
-        var c = Calendar(identifier: .gregorian)
-        c.firstWeekday = 2
-        c.locale = .current
-        return c
-    }
+    /// 0 = this week, -1 = last week, and so on.
+    var weekOffset = 0
 
     var body: some View {
-        let cal = Self.calendar
-        let start = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
+        let cal = TBHubCalendar.calendar
+        let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
+        let start = cal.date(byAdding: .weekOfYear, value: weekOffset, to: thisWeek) ?? thisWeek
         let lastStart = cal.date(byAdding: .day, value: -7, to: start) ?? start
         let nextStart = cal.date(byAdding: .day, value: 7, to: start) ?? start
         let s = TBGymStore.key(start)
@@ -360,7 +500,7 @@ private struct TBHubWeightWeek: View {
         Button { TBToolboxRouter.shared.open(.body) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    tbCaps("This week · weight")
+                    tbCaps(weekOffset == 0 ? "This week · weight" : "Week · weight")
                     Spacer()
                     Text("\(week.count) weigh-in\(week.count == 1 ? "" : "s")").font(.caption).foregroundColor(.tbMuted)
                 }
@@ -380,7 +520,8 @@ private struct TBHubWeightWeek: View {
                         Text(String(format: "Body fat %.1f%%", fat)).font(.caption).monospacedDigit().foregroundColor(.tbMuted)
                     }
                 } else {
-                    Text("No weigh-ins this week yet").font(.subheadline).foregroundColor(.tbMuted)
+                    Text(weekOffset == 0 ? "No weigh-ins this week yet" : "No weigh-ins that week")
+                        .font(.subheadline).foregroundColor(.tbMuted)
                 }
             }
             .padding(16)
@@ -425,16 +566,297 @@ private struct TBHubSparkline: Shape {
 private struct TBHubFoodWeek: View {
     @ObservedObject var repo: Repository
     @ObservedObject var profile: ProfileStore
+    /// A day key in the week to show; nil = the current week.
+    var anchor: String? = nil
     @State private var food = TBCalorieStore.shared
     @State private var bodyStore = TBBodyStore.shared
 
     var body: some View {
-        TBWeekBudgetCard(data: TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore)) { _ in
+        TBWeekBudgetCard(data: TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore),
+                         anchor: anchor) { _ in
             TBToolboxRouter.shared.open(.food)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NoopPanelSurface(cornerRadius: 22))
+    }
+}
+
+// MARK: - Month
+
+/// The hub's month: a calendar of the days (green on target, orange over, a ring where you trained),
+/// the month's deficit against its aim, sessions and the weight change, then one row per week and the
+/// weekly average weight. A day or a week row zooms back into that week.
+private struct TBHubMonthView: View {
+    @ObservedObject var repo: Repository
+    @ObservedObject var profile: ProfileStore
+    /// 0 = this month, -1 = last month, and so on.
+    let monthOffset: Int
+    /// Opens the week holding the day.
+    var openWeek: (Date) -> Void
+    @State private var food = TBCalorieStore.shared
+    @State private var bodyStore = TBBodyStore.shared
+    @State private var gym = TBGymStore.shared
+
+    /// One week of the month, with what the rows and bars need.
+    private struct Week: Identifiable {
+        let start: Date
+        let budget: TBWeekBudget
+        let lifts: Int
+        let weight: Double?
+        var id: Date { start }
+    }
+
+    var body: some View {
+        let cal = TBHubCalendar.calendar
+        let thisMonth = cal.dateInterval(of: .month, for: Date())?.start ?? Date()
+        let monthStart = cal.date(byAdding: .month, value: monthOffset, to: thisMonth) ?? thisMonth
+        let monthEnd = cal.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
+        let startKey = TBGymStore.key(monthStart)
+        let endKey = TBGymStore.key(monthEnd)
+        let weeks = makeWeeks(cal, from: monthStart, to: monthEnd)
+        let days = weeks.flatMap(\.budget.days).filter { $0.key >= startKey && $0.key < endKey }
+        VStack(alignment: .leading, spacing: 12) {
+            calendarCard(days, cal: cal, monthStart: monthStart)
+            deficitCard(days)
+            HStack(alignment: .top, spacing: 8) {
+                trainingTile(startKey, endKey)
+                weightTile(startKey, endKey)
+            }
+            weekRows(weeks)
+            weightBars(weeks)
+        }
+    }
+
+    private func makeWeeks(_ cal: Calendar, from monthStart: Date, to monthEnd: Date) -> [Week] {
+        let data = TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore)
+        var out: [Week] = []
+        var w = cal.dateInterval(of: .weekOfYear, for: monthStart)?.start ?? monthStart
+        while w < monthEnd, w <= Date() {
+            let keys = (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: w) }.map(TBGymStore.key)
+            let lifts = keys.filter { k in (gym.workouts[k] ?? []).contains { !$0.sets.isEmpty } }.count
+            let weights = bodyStore.entries.filter { keys.contains($0.date) }.map(\.weight)
+            out.append(Week(start: w, budget: TBWeekBudget(data: data, anchor: TBGymStore.key(w)), lifts: lifts,
+                            weight: weights.isEmpty ? nil : weights.reduce(0, +) / Double(weights.count)))
+            guard let next = cal.date(byAdding: .day, value: 7, to: w) else { break }
+            w = next
+        }
+        return out
+    }
+
+    // MARK: Calendar
+
+    private func calendarCard(_ days: [TBWeekBudgetDay], cal: Calendar, monthStart: Date) -> some View {
+        let byKey = Dictionary(days.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let count = cal.range(of: .day, in: .month, for: monthStart)?.count ?? 30
+        let lead = TBDayTypeStore.weekdayIndex(monthStart)
+        let dates = (0..<count).compactMap { cal.date(byAdding: .day, value: $0, to: monthStart) }
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+        let symbols = ["M", "T", "W", "T", "F", "S", "S"]
+        return VStack(spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(0..<7, id: \.self) { i in
+                    Text(symbols[i]).font(.caption2).foregroundColor(.tbMuted)
+                }
+                ForEach(-lead..<0, id: \.self) { _ in Color.clear.frame(height: 1) }
+                ForEach(dates, id: \.self) { d in
+                    dayCell(d, byKey[TBGymStore.key(d)])
+                }
+            }
+            HStack(spacing: 12) {
+                legend(Color.tbProteinC, "on target")
+                legend(Color.tbLossRed, "over")
+                HStack(spacing: 4) {
+                    Circle().strokeBorder(Color.tbGold, lineWidth: 1.5).frame(width: 9, height: 9)
+                    Text("trained").font(.caption2).foregroundColor(.tbMuted)
+                }
+            }
+        }
+        .padding(14)
+        .background(NoopPanelSurface(cornerRadius: 22))
+    }
+
+    private func dayCell(_ d: Date, _ day: TBWeekBudgetDay?) -> some View {
+        let key = TBGymStore.key(d)
+        let trained = (gym.workouts[key] ?? []).contains { !$0.sets.isEmpty }
+        let tint: Color? = day?.onTarget.map { $0 ? Color.tbProteinC : Color.tbLossRed }
+        let future = day?.isFuture ?? (key > TBGymStore.key(Date()))
+        return Button { openWeek(d) } label: {
+            VStack(spacing: 1) {
+                Text(d.formatted(.dateTime.day())).font(.system(size: 9)).foregroundColor(.tbMuted)
+                Text(day?.type?.letter ?? "·")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundColor(tint ?? (future ? .tbMuted : (day?.type?.color ?? .tbMuted)))
+            }
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(tint.map { $0.opacity(0.18) } ?? Color.tbCardAlt.opacity(future ? 0.4 : 1)))
+            .overlay {
+                if trained {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.tbGold, lineWidth: 1.5)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(d.formatted(.dateTime.weekday(.wide).day().month(.wide)))
+    }
+
+    private func legend(_ c: Color, _ t: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(c).frame(width: 7, height: 7)
+            Text(t).font(.caption2).foregroundColor(.tbMuted)
+        }
+    }
+
+    // MARK: Totals
+
+    private func deficitCard(_ days: [TBWeekBudgetDay]) -> some View {
+        let logged = days.filter { $0.actual != nil }
+        let done = logged.reduce(0) { $0 + ($1.actual ?? 0) }
+        let aim = logged.reduce(0) { $0 + $1.target }
+        let hits = logged.filter { $0.onTarget == true }.count
+        let fill = aim > 0 ? min(max(done / aim, 0), 1) : 0
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                tbCaps("Deficit")
+                Spacer()
+                Text("\(hits) of \(logged.count) logged days on target").font(.caption).foregroundColor(.tbMuted)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(tbSigned(-done)).font(.system(size: 22, weight: .bold)).monospacedDigit()
+                    .foregroundColor(done >= 0 ? .tbText : .tbLossRed)
+                Text("of \(tbSigned(-aim))").font(.subheadline).monospacedDigit().foregroundColor(.tbMuted)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.tbTrack)
+                    Capsule().fill(done >= aim - 0.5 ? Color.tbProteinC : Color.tbGold)
+                        .frame(width: geo.size.width * CGFloat(fill))
+                }
+            }
+            .frame(height: 8)
+            Text("Counts the days with food logged, against each day's own target.")
+                .font(.caption2).foregroundColor(.tbMuted)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NoopPanelSurface(cornerRadius: 22))
+    }
+
+    private func trainingTile(_ startKey: String, _ endKey: String) -> some View {
+        let keys = gym.workouts.keys.filter { $0 >= startKey && $0 < endKey }
+        let sessions = keys.filter { k in (gym.workouts[k] ?? []).contains(where: \.hasData) }
+        let sets = sessions.reduce(0) { acc, k in acc + (gym.workouts[k] ?? []).reduce(0) { $0 + $1.sets.count } }
+        return Button { TBToolboxRouter.shared.open(.gym) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                tbCaps("Training")
+                Text("\(sessions.count)").font(.system(size: 22, weight: .bold)).monospacedDigit().foregroundColor(.tbText)
+                    + Text(" sessions").font(.caption).foregroundColor(.tbMuted)
+                Text("\(sets) sets").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(NoopPanelSurface(cornerRadius: 22))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func weightTile(_ startKey: String, _ endKey: String) -> some View {
+        let month = bodyStore.entries.filter { $0.date >= startKey && $0.date < endKey }
+        let change = month.count > 1 ? month.last!.weight - month.first!.weight : nil
+        return Button { TBToolboxRouter.shared.open(.body) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                tbCaps("Weight")
+                if let change, let first = month.first, let last = month.last {
+                    Text(String(format: "%+.1f", change)).font(.system(size: 22, weight: .bold)).monospacedDigit()
+                        .foregroundColor(.tbText)
+                        + Text(" kg").font(.caption).foregroundColor(.tbMuted)
+                    Text(String(format: "%.1f → %.1f", first.weight, last.weight)).font(.caption).monospacedDigit()
+                        .foregroundColor(.tbMuted)
+                } else {
+                    Text(month.isEmpty ? "No weigh-ins" : "1 weigh-in").font(.subheadline.weight(.semibold))
+                        .foregroundColor(.tbText)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(NoopPanelSurface(cornerRadius: 22))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Weeks
+
+    private func weekRows(_ weeks: [Week]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            tbCaps("Weeks")
+            VStack(spacing: 0) {
+                ForEach(weeks.reversed()) { w in
+                    Button { openWeek(w.start) } label: {
+                        HStack(spacing: 8) {
+                            Text(range(w.start)).font(.subheadline).foregroundColor(.tbText)
+                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(tbSigned(-w.budget.done)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                                .foregroundColor(w.budget.done >= w.budget.aim - 50 ? .tbProteinC : .tbLossRed)
+                                .frame(width: 64, alignment: .trailing)
+                            Text("\(w.lifts) lifts").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                                .frame(width: 46, alignment: .trailing)
+                            Text(w.weight.map { String(format: "%.1f", $0) } ?? "—").font(.subheadline).monospacedDigit()
+                                .foregroundColor(.tbText).frame(width: 40, alignment: .trailing)
+                            Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(StrandPalette.textTertiary)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if w.id != weeks.first?.id { Divider().overlay(Color.tbStroke).padding(.leading, 14) }
+                }
+            }
+            .background(NoopPanelSurface(cornerRadius: 22))
+        }
+    }
+
+    private func range(_ start: Date) -> String {
+        let cal = TBHubCalendar.calendar
+        let end = cal.date(byAdding: .day, value: 6, to: start) ?? start
+        let sameMonth = cal.component(.month, from: start) == cal.component(.month, from: end)
+        let from = sameMonth ? start.formatted(.dateTime.day()) : start.formatted(.dateTime.day().month(.abbreviated))
+        return "\(from) – \(end.formatted(.dateTime.day().month(.abbreviated)))"
+    }
+
+    /// The weekly average weight as bars, on a scale from just under the lightest week.
+    @ViewBuilder
+    private func weightBars(_ weeks: [Week]) -> some View {
+        let shown = weeks.filter { $0.weight != nil }
+        if shown.count > 1, let lo = shown.compactMap(\.weight).min(), let hi = shown.compactMap(\.weight).max() {
+            let floor = lo - max((hi - lo) * 0.5, 0.3)
+            VStack(alignment: .leading, spacing: 8) {
+                tbCaps("Weekly average weight")
+                HStack(alignment: .bottom, spacing: 6) {
+                    ForEach(shown) { w in
+                        let v = w.weight ?? lo
+                        VStack(spacing: 3) {
+                            Text(String(format: "%.1f", v)).font(.system(size: 9)).monospacedDigit().foregroundColor(.tbMuted)
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(w.id == shown.last?.id ? Color.tbGold : Color.tbGold.opacity(0.5))
+                                .frame(height: max(6, CGFloat((v - floor) / max(hi - floor, 0.1)) * 60))
+                            Text(w.start.formatted(.dateTime.day().month(.abbreviated))).font(.system(size: 9))
+                                .foregroundColor(.tbMuted).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: 96, alignment: .bottom)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(NoopPanelSurface(cornerRadius: 22))
+        }
     }
 }
 

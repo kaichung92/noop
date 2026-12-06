@@ -32,11 +32,14 @@ struct TBWeekBudget {
     let remaining: Double
     var projected: Double { done + remaining }
     var onPace: Bool { projected >= aim - 50 }
+    /// Every day of the week is behind us: its figures are final.
+    var isFinished: Bool { days.allSatisfy { !$0.isToday && !$0.isFuture } }
 
+    /// The week holding `anchor` (a day key), or the current week when nil.
     @MainActor
-    init(data: TBEnergyData) {
+    init(data: TBEnergyData, anchor: String? = nil) {
         let today = data.todayKey()
-        let keys = TBDayPlanner.weekKeys(today)
+        let keys = TBDayPlanner.weekKeys(anchor ?? today)
         let planner = TBDayPlanner(data: data)
         let cal = data.calibration()
         let usual = TBEnergyMath.typical(data.days(15)) ?? 0
@@ -74,24 +77,29 @@ struct TBWeekBudget {
 /// and deficit, green on target and orange over.
 struct TBWeekBudgetCard: View {
     let data: TBEnergyData
+    /// A day key in the week to show; nil = the current week.
+    var anchor: String? = nil
     /// Opens a day on the Calories screen.
     var open: (Date) -> Void = { _ in }
 
     var body: some View {
-        let week = TBWeekBudget(data: data)
+        let week = TBWeekBudget(data: data, anchor: anchor)
+        let finished = week.isFinished
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("THIS WEEK · DEFICIT").font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
+                Text(finished ? "WEEK · DEFICIT" : "THIS WEEK · DEFICIT").font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
                 Spacer()
-                Text(week.onPace ? "on pace" : "behind")
-                    .font(.caption.weight(.semibold)).foregroundColor(week.onPace ? .tbProteinC : .tbLossRed)
+                Text(status(week))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor((finished ? week.done >= week.aim - 0.5 : week.onPace) ? .tbProteinC : .tbLossRed)
             }
             HStack(alignment: .firstTextBaseline) {
                 Text(tbSigned(-week.done)).font(.system(size: 24, weight: .bold)).monospacedDigit()
                     .foregroundColor(week.done >= 0 ? .tbText : .tbLossRed)
                 Text("of \(tbSigned(-week.aim))").font(.subheadline).monospacedDigit().foregroundColor(.tbMuted)
                 Spacer()
-                Text("\(tbSigned(-week.projected)) by Sun").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                Text(finished ? daysOnTarget(week) : "\(tbSigned(-week.projected)) by Sun")
+                    .font(.caption).monospacedDigit().foregroundColor(.tbMuted)
             }
             .padding(.top, 4)
             bar(week).padding(.top, 10)
@@ -103,6 +111,18 @@ struct TBWeekBudgetCard: View {
             .padding(.top, 12)
         }
         .padding(.vertical, 4)
+    }
+
+    /// "on pace" / "behind" while the week runs; once it's over, whether it reached its aim.
+    private func status(_ week: TBWeekBudget) -> String {
+        guard week.isFinished else { return week.onPace ? "on pace" : "behind" }
+        if week.done >= week.aim - 0.5 { return "reached" }
+        return "\(tbFmt0(week.aim - week.done)) short"
+    }
+
+    private func daysOnTarget(_ week: TBWeekBudget) -> String {
+        let logged = week.days.filter { $0.actual != nil }
+        return "\(logged.filter { $0.onTarget == true }.count) of \(logged.count) days on target"
     }
 
     private func bar(_ week: TBWeekBudget) -> some View {

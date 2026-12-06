@@ -20,6 +20,8 @@ struct TBWorkoutsHomeView: View {
     /// Shown inside another screen's scroll view (the Toolbox hub): just the cards, with no scroll view,
     /// background or title of its own.
     var embedded = false
+    /// Which week the week card shows: 0 = this week, -1 = last week, and so on.
+    var weekOffset = 0
 
     /// One card of the Workouts home.
     enum Part: CaseIterable { case today, week, heatmap, prs }
@@ -235,14 +237,14 @@ struct TBWorkoutsHomeView: View {
     }
 
     private var weekCard: some View {
-        let days = weekKeys(offset: 0)
+        let days = weekKeys(offset: weekOffset)
         let keys = days.map(TBGymStore.key)
         let now = totals(keys)
-        let before = totals(weekKeys(offset: -1).map(TBGymStore.key))
+        let before = totals(weekKeys(offset: weekOffset - 1).map(TBGymStore.key))
         let target = gym.weeklyTarget
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                tbCaps("This week")
+                tbCaps(weekOffset == 0 ? "This week" : "Week · training")
                 Spacer()
                 Menu {
                     Picker("Sessions a week", selection: Binding(get: { gym.weeklyTargetSetting }, set: { gym.weeklyTargetSetting = $0 })) {
