@@ -34,7 +34,10 @@ enum TBWorkoutActivity {
         let finished = TBGymFinished.get(today)
         func done(_ l: TBExerciseLog) -> Bool { finished.contains(l.name) || TBGymFinished.reachedTarget(l) }
         let doneCount = logs.filter(done).count
-        let current = logs.first { !done($0) }
+        // A set spotted from heart rate names its exercise (TBRestCoach.spottedExercise), so the banner shows
+        // the same one the gym log files it under; otherwise the first exercise still to do.
+        let spottedOn = TBRestCoach.shared.spotted.flatMap { sp in logs.first { $0.name == sp.exercise } }
+        let current = spottedOn ?? logs.first { !done($0) }
         let rest = TBRestCoach.shared.rest
         let restStart = TBRestTimer.startedAt(now: now)
         let resting = restStart != nil

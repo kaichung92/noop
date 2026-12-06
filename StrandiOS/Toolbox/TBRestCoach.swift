@@ -457,9 +457,29 @@ final class TBRestCoach {
         rest = nil
         TBRestTimer.stop()
         cancelNotification()
-        spotted = SpottedSet(exercise: r.exercise, setNumber: r.setNumber + 1, start: start,
+        // The set is on the exercise you rested from, unless that one is done: then it's the next one still
+        // to do, the same exercise the Live Activity moves on to.
+        let gym = TBGymStore.shared
+        let today = TBGymStore.key(now)
+        let logs = gym.workout(now)
+        let name = Self.spottedExercise(after: r.exercise, logs: logs, finished: TBGymFinished.get(today),
+                                        isCardio: { gym.exercise($0).isCardio })
+        let setNumber = name == r.exercise ? r.setNumber + 1
+            : (logs.first { $0.name == name }?.sets.count ?? 0) + 1
+        spotted = SpottedSet(exercise: name, setNumber: setNumber, start: start,
                              restBefore: start.timeIntervalSince(r.start), peak: top.bpm, peakAt: top.at)
         return true
+    }
+
+    /// Which exercise a set spotted after resting from `rested` is on: `rested` itself while it still has
+    /// sets to go, else the next unfinished lifting exercise after it in today's order (wrapping round), and
+    /// `rested` again when nothing else is left. Cardio is skipped: a climb during a rest is a lift.
+    static func spottedExercise(after rested: String, logs: [TBExerciseLog], finished: Set<String>,
+                                isCardio: (String) -> Bool) -> String {
+        func done(_ l: TBExerciseLog) -> Bool { finished.contains(l.name) || TBGymFinished.reachedTarget(l) }
+        guard let i = logs.firstIndex(where: { $0.name == rested }), done(logs[i]) else { return rested }
+        let after = Array(logs[(i + 1)...]) + Array(logs[..<i])
+        return after.first { !done($0) && !isCardio($0.name) }?.name ?? rested
     }
 
     /// During a live spotted set: follow its peak, and once heart rate has dropped `dropBy` from it for
