@@ -60,7 +60,7 @@ enum TBCaloriesWidgetPublisher {
 /// What a `noop://food…` link asks for.
 enum TBFoodLinkAction: String, Identifiable {
     case open, snap, add, quick, ai, gallery
-    /// Not a Calories action: the widget's background tap, which lands on Today.
+    /// Not a Calories action: the widget's background tap, which lands on the Toolbox hub.
     case home
     var id: String { rawValue }
 
@@ -79,7 +79,7 @@ final class TBFoodLinkRouter {
     var pending: TBFoodLinkAction?
 
     /// Returns true when `url` was a food link.
-    /// Bumped by a widget tap meant for the Today screen; the tab shell switches to Today on each change.
+    /// Bumped by a widget tap away from its buttons; the tab shell switches to the Toolbox hub on each change.
     var homeRequests = 0
 
     @discardableResult

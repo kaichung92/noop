@@ -55,6 +55,8 @@ struct RootTabView: View {
     /// between tab roots, calm easing). Defaults to Today.
     @State private var selectedTab: Int = 0
     @State private var foodLinks = TBFoodLinkRouter.shared
+    /// Toolbox (fork): requests to open Calories, Workouts or Body (or today's gym log) on the Toolbox tab.
+    @State private var toolboxRouter = TBToolboxRouter.shared
     /// One `NavigationPath` per tab, indexed by tab tag. Re-tapping the already-active tab pops
     /// that tab's stack to its root (#135) by clearing its path — an animated pop that leaves the
     /// root view alive, so an at-root re-tap keeps scroll position and never re-runs `.task`
@@ -83,24 +85,18 @@ struct RootTabView: View {
         if liquidTodayEnabled { LiquidTodayView() } else { TodayView() }
     }
 
+    /// Toolbox (fork): shows a Toolbox screen on the Toolbox tab (tag 2), with just that screen pushed on
+    /// the hub, so Back returns to the hub wherever the request came from.
+    private func openToolbox(_ screen: TBToolboxScreen) {
+        var path = NavigationPath()
+        path.append(screen)
+        selectedTab = 2
+        tabPaths[2] = path
+    }
+
     /// Native tab selection binding. SwiftUI sends taps on the already-selected item through the
     /// setter, which lets the system tab bar retain the app's refresh / pop-to-root / scroll-to-top
     /// convention without placing a custom hit-testing layer over the platform bar.
-    /// Toolbox (fork): a shortcut from the More tab's long-press menu. Lands on More with just that
-    /// screen pushed, so Back returns to the More list as if it had been opened from there.
-    private func openShortcut(_ shortcut: TBTabShortcut) {
-        let route: MoreDestination
-        switch shortcut {
-        case .food: route = .toolboxFood
-        case .gym: route = .toolboxGym
-        case .body: route = .toolboxBody
-        }
-        var path = NavigationPath()
-        path.append(route)
-        selectedTab = 4
-        tabPaths[4] = path
-    }
-
     private var nativeTabSelection: Binding<Int> {
         Binding(
             get: { selectedTab },
@@ -151,7 +147,7 @@ struct RootTabView: View {
         // the corresponding system material and safe-area behaviour from the same TabView.
         Group {
         if #available(iOS 18.0, *) {
-            // Fork: the app draws its own tab bar here (TBTabBar): Today, Trends, Sleep and More in a glass
+            // Fork: the app draws its own tab bar here (TBTabBar): Today, Trends, Toolbox and More in a glass
             // capsule, and Coach as a glowing circle beside it. iOS decides on its own whether a separate
             // tab gets its own circle (iOS 27 puts it back in line), so the system bar is hidden on every
             // tab and the app's bar takes its place, in the bottom safe area so content clears it. It
@@ -165,8 +161,9 @@ struct RootTabView: View {
                     tabStack(TrendsView(), path: $tabPaths[1], scrollSignal: scrollTop[1])
                         .modifier(TBReservesTabBar(height: tabBarSpace))
                 }
-                Tab("Sleep", systemImage: "bed.double", value: 2) {
-                    tabStack(SleepView(), path: $tabPaths[2], scrollSignal: scrollTop[2])
+                // Fork: Toolbox (food, gym and weight) takes Sleep's place and tag; Sleep is under More.
+                Tab("Toolbox", systemImage: "wrench.and.screwdriver", value: 2) {
+                    tabStack(TBToolboxHubView(), path: $tabPaths[2], scrollSignal: scrollTop[2])
                         .modifier(TBReservesTabBar(height: tabBarSpace))
                 }
                 Tab("More", systemImage: "ellipsis", value: 4) {
@@ -183,8 +180,7 @@ struct RootTabView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !keyboardUp && !TBTabBarVisibility.shared.hidden {
                     TBTabBar(selected: selectedTab, coachEnabled: coachEnabled,
-                             select: { nativeTabSelection.wrappedValue = $0 },
-                             open: openShortcut)
+                             select: { nativeTabSelection.wrappedValue = $0 })
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tabBarHeight = $0 }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -197,7 +193,7 @@ struct RootTabView: View {
         TabView(selection: nativeTabSelection) {
             tab(todayTabRoot, "Today", "square.grid.2x2", path: $tabPaths[0], scrollSignal: scrollTop[0]).tag(0)
             tab(TrendsView(), "Trends", "chart.line.uptrend.xyaxis", path: $tabPaths[1], scrollSignal: scrollTop[1]).tag(1)
-            tab(SleepView(), "Sleep", "bed.double", path: $tabPaths[2], scrollSignal: scrollTop[2]).tag(2)
+            tab(TBToolboxHubView(), "Toolbox", "wrench.and.screwdriver", path: $tabPaths[2], scrollSignal: scrollTop[2]).tag(2)
             // K3: Coach promoted to a top-level tab (was behind the More list). The sparkles icon
             // matches the More-tab row and the macOS sidebar entry.
             // Conditional on the master switch. The tags stay LITERAL rather than being renumbered when
@@ -273,14 +269,28 @@ struct RootTabView: View {
         .sheet(item: $routedPillar) { dest in
             pillarScreen(dest)
         }
-        // Toolbox (fork): the Calories widget's taps and buttons open the Calories screen here.
+        // Toolbox (fork): the Calories widget's buttons, the hub's food buttons and the Toolbox hold menu
+        // open the Calories screen here, as a sheet over the Toolbox tab.
         .sheet(item: $foodLinks.pending) { action in
             TBFoodLinkSheet(action: action)
         }
-        // Toolbox (fork): a tap on the widget away from its buttons lands on Today, at its root.
+        .onChange(of: foodLinks.pending) { _, action in
+            if action != nil { selectedTab = 2 }
+        }
+        // Toolbox (fork): a tap on the widget away from its buttons lands on the Toolbox hub, at its root.
         .onChange(of: foodLinks.homeRequests) { _, _ in
-            selectedTab = 0
-            tabPaths[0] = NavigationPath()
+            selectedTab = 2
+            tabPaths[2] = NavigationPath()
+        }
+        // Toolbox (fork): Calories, Workouts and Body open on the Toolbox tab, from wherever they're asked for.
+        .onChange(of: toolboxRouter.pending) { _, screen in
+            guard let screen else { return }
+            openToolbox(screen)
+            toolboxRouter.pending = nil
+        }
+        // Toolbox (fork): the weigh-in sheet, from the hub's Weight card or the Toolbox hold menu.
+        .sheet(isPresented: $toolboxRouter.weighIn) {
+            TBWeighInView().environment(TBBodyStore.shared)
         }
         // Honour a router request: Devices keeps its dedicated sheet; the v5 pillars route through the
         // shared pillar sheet. Cleared so the same tap can fire again later.
@@ -556,6 +566,11 @@ struct RootTabView: View {
             ScreenScaffold(title: "More", subtitle: "Everything else, one tap away",
                            onRefresh: { await repo.refresh() },
                            topBackground: liquidScaffoldSky()) {
+                // Fork: Sleep left the tab bar for Toolbox, so it heads the More list, always open.
+                NoopCard(padding: 0) {
+                    VStack(spacing: 0) { MoreRow("Sleep", "bed.double", .sleep) }
+                        .clipShape(RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
+                }
                 moreSection("Insights") {
                     MoreRow("What Moves You", "wand.and.sparkles", .insightsHub)
                     MoreRow("Intelligence", "brain.head.profile", .intelligence)
@@ -565,10 +580,6 @@ struct RootTabView: View {
                     MoreRow("Compare", "rectangle.split.2x1.fill", .compare)
                 }
                 moreSection("Body") {
-                    // Toolbox (fork): gym, food and weight trackers ported from the Android Toolbox app.
-                    MoreRow("Gym tracker", "dumbbell", .toolboxGym)
-                    MoreRow("Calories & food", "fork.knife", .toolboxFood)
-                    MoreRow("Weight & body fat", "scalemass.fill", .toolboxBody)
                     MoreRow("Live", "waveform.path.ecg", .live)
                     MoreRow("Workouts", "figure.run", .workouts)
                     MoreRow("Lift Log", "dumbbell.fill", .liftLog)
@@ -697,7 +708,7 @@ private enum MoreDestination: Hashable {
     case live, workouts, liftLog, health, labBook, stress, breathe, intervals, rhythm
     case fusedRecord, appleHealth, miBand, dataSources, backupSync, shortcutsExport, noopLimitations
     case alarms, automations, testCentre, siriShortcuts, powerSaving, settings
-    case toolboxGym, toolboxFood, toolboxBody
+    case sleep
 
     @ViewBuilder var destination: some View {
         switch self {
@@ -729,9 +740,7 @@ private enum MoreDestination: Hashable {
         case .siriShortcuts:   SiriShortcutsSettingsView()
         case .powerSaving:     PowerSavingView()
         case .settings:        SettingsView()
-        case .toolboxGym:      TBToolboxScreenHost(screen: .gym)
-        case .toolboxFood:     TBToolboxScreenHost(screen: .food)
-        case .toolboxBody:     TBToolboxScreenHost(screen: .body)
+        case .sleep:           SleepView()
         }
     }
 }

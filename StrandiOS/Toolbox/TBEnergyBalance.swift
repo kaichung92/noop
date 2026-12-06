@@ -557,7 +557,8 @@ struct TBEnergyHistory: View {
 
 // MARK: - Today tile
 
-/// Full-width Today tile: in, out, protein, and how much is left to eat. Opens the Food screen.
+/// Full-width Calories tile (Today and the Toolbox hub): in, out, protein, and how much is left to eat.
+/// Opens the Calories screen on the Toolbox tab.
 struct TBEnergyTile: View {
     @ObservedObject var repo: Repository
     @ObservedObject var profile: ProfileStore
@@ -581,11 +582,8 @@ struct TBEnergyTile: View {
             deficit: deficit, proteinG: protein, proteinGoalG: planned?.protein ?? food.proteinGoal,
             dayLetter: planned?.type.letter, dayTint: planned?.type.color,
             fastingHours: planned?.isFast == true ? TBFasting.hours() : nil)
-        NavigationLink {
-            TBToolboxScreenHost(screen: .food)
-                .background(StrandPalette.surfaceBase.ignoresSafeArea())
-                .navigationBarTitleDisplayMode(.inline)
-        } label: {
+        // Calories opens on the Toolbox tab, wherever the card is (Today or the Toolbox hub).
+        Button { TBToolboxRouter.shared.open(.food) } label: {
             CaloriesCardContent(balance: balance, ringSize: 96)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)

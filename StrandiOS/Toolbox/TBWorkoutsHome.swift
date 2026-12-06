@@ -15,6 +15,14 @@ struct TBWorkoutsHomeView: View {
     @State private var refresh = 0
     /// The day opened under the week strip (its key), nil when none is.
     @State private var weekDay: String?
+    /// The cards to show, in order. The Toolbox hub shows the Today card and the week card on their own.
+    var parts: [Part] = Part.allCases
+    /// Shown inside another screen's scroll view (the Toolbox hub): just the cards, with no scroll view,
+    /// background or title of its own.
+    var embedded = false
+
+    /// One card of the Workouts home.
+    enum Part: CaseIterable { case today, week, heatmap, prs }
 
     private static var calendar: Calendar {
         var c = Calendar(identifier: .gregorian)
@@ -26,20 +34,31 @@ struct TBWorkoutsHomeView: View {
     private var todayKey: String { TBGymStore.key(Date()) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                todayCard
-                weekCard
-                heatmapCard
-                prCard
+        Group {
+            if embedded {
+                cards
+            } else {
+                ScrollView { cards.padding(16) }
+                    .background(Color.tbBg)
+                    .navigationTitle("Workouts")
             }
-            .padding(16)
         }
-        .background(Color.tbBg)
-        .navigationTitle("Workouts")
         .onAppear { refresh += 1 }
         .navigationDestination(item: $openDay) { d in
             TBGymView(day: d).environment(gym)
+        }
+    }
+
+    private var cards: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(parts, id: \.self) { part in
+                switch part {
+                case .today: todayCard
+                case .week: weekCard
+                case .heatmap: heatmapCard
+                case .prs: prCard
+                }
+            }
         }
     }
 

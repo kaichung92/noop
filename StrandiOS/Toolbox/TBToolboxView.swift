@@ -2,9 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 import StrandDesign
 
-/// Which Toolbox screen a More-tab row opens.
+/// Which Toolbox screen the Toolbox tab pushes: Workouts, Calories, Body, or today's gym log.
 enum TBToolboxScreen: Hashable {
-    case gym, food, body
+    case gym, food, body, gymLog
 }
 
 /// Opens one Toolbox screen with the shared stores in its environment.
@@ -23,6 +23,8 @@ struct TBToolboxScreenHost: View {
             }
         case .body:
             TBBodyView().environment(TBBodyStore.shared)
+        case .gymLog:
+            TBGymView(day: Date()).environment(TBGymStore.shared)
         }
     }
 }

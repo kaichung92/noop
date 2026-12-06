@@ -337,39 +337,14 @@ final class TBTabBarVisibility {
 }
 
 /// Toolbox (fork): the tab bar the app draws in place of the system one on iOS 18 and later: Today,
-/// Trends, Sleep and More in a glass capsule (iOS 26 glass, material before), and Coach as the glowing
+/// Trends, Toolbox and More in a glass capsule (iOS 26 glass, material before), and Coach as the glowing
 /// circle beside it. The same on every iOS version, which the system bar is not: iOS 26 drew a separate
 /// tab as its own circle, iOS 27 puts it back in line. Taps go through the shell's selection, so a
-/// re-tap still pops to the root or scrolls to the top.
-/// Screens a long press on the More tab offers, so the ones used most are one hold away.
-enum TBTabShortcut: CaseIterable, Identifiable {
-    case food, gym, body
-
-    var id: Self { self }
-
-    var title: LocalizedStringKey {
-        switch self {
-        case .food: return "Calories & food"
-        case .gym: return "Gym tracker"
-        case .body: return "Weight & body fat"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .food: return "fork.knife"
-        case .gym: return "dumbbell"
-        case .body: return "scalemass"
-        }
-    }
-}
-
+/// re-tap still pops to the root or scrolls to the top. Holding Toolbox offers quick logging.
 struct TBTabBar: View {
     let selected: Int
     let coachEnabled: Bool
     let select: (Int) -> Void
-    /// A shortcut picked from the More tab's long-press menu.
-    var open: (TBTabShortcut) -> Void = { _ in }
 
     private struct Item: Identifiable {
         let tag: Int
@@ -381,7 +356,7 @@ struct TBTabBar: View {
     private let items = [
         Item(tag: 0, title: "Today", icon: "square.grid.2x2"),
         Item(tag: 1, title: "Trends", icon: "chart.line.uptrend.xyaxis"),
-        Item(tag: 2, title: "Sleep", icon: "bed.double"),
+        Item(tag: 2, title: "Toolbox", icon: "wrench.and.screwdriver"),
         Item(tag: 4, title: "More", icon: "ellipsis"),
     ]
 
@@ -390,11 +365,20 @@ struct TBTabBar: View {
             HStack(spacing: 2) {
                 ForEach(items) { item in
                     let on = selected == item.tag
-                    if item.tag == 4 {
-                        // More: a tap opens it, a hold lists the shortcuts.
+                    if item.tag == 2 {
+                        // Toolbox: a tap opens the hub, a hold logs straight away.
                         Menu {
-                            ForEach(TBTabShortcut.allCases) { s in
-                                Button { open(s) } label: { Label(s.title, systemImage: s.icon) }
+                            Button { TBFoodLinkRouter.shared.pending = .snap } label: {
+                                Label("Snap a meal", systemImage: "camera")
+                            }
+                            Button { TBFoodLinkRouter.shared.pending = .add } label: {
+                                Label("Add food", systemImage: "magnifyingglass")
+                            }
+                            Button { TBToolboxRouter.shared.startWorkout() } label: {
+                                Label(TBToolboxRouter.workoutTitle, systemImage: "dumbbell")
+                            }
+                            Button { TBToolboxRouter.shared.weighIn = true } label: {
+                                Label("Log weigh-in", systemImage: "scalemass")
                             }
                         } label: {
                             label(item, on: on)
@@ -404,7 +388,7 @@ struct TBTabBar: View {
                         .menuOrder(.fixed)
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(on ? .isSelected : [])
-                        .accessibilityHint("Touch and hold for shortcuts")
+                        .accessibilityHint("Touch and hold to log food, a workout or a weigh-in")
                     } else {
                         Button { select(item.tag) } label: { label(item, on: on) }
                             .buttonStyle(.plain)
