@@ -815,8 +815,8 @@ enum TBRestTimer {
     private static let afterKey = "toolbox.gym.restAfter"
     static let maxSeconds: TimeInterval = 30 * 60
 
-    static func start(after: String) {
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: startKey)
+    static func start(after: String, at: Date = Date()) {
+        UserDefaults.standard.set(at.timeIntervalSince1970, forKey: startKey)
         UserDefaults.standard.set(after, forKey: afterKey)
     }
 

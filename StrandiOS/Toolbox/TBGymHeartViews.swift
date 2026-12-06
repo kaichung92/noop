@@ -190,7 +190,8 @@ struct TBGymHeartStrip: View {
 }
 
 /// Inside the exercise card while resting: heart rate falling toward the ready line, the time, and once
-/// the rest is over, "Ready" with why.
+/// the rest is over, "Ready" with why. When heart rate spots the next set starting, it carries on as that
+/// set: the same graph, now climbing, with the set's time.
 struct TBRecoveryPanel: View {
     /// What's next: "set 4 of 4", or the next exercise's name.
     let readyLabel: String
@@ -199,7 +200,9 @@ struct TBRecoveryPanel: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
-            if let r = coach.rest {
+            if let sp = coach.spotted, sp.isLive {
+                liveSet(sp, ctx.date)
+            } else if let r = coach.rest {
                 if let done = r.doneAt { ready(r, done) } else { recovering(r, ctx.date) }
             }
         }
@@ -267,6 +270,50 @@ struct TBRecoveryPanel: View {
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.tbTrack))
     }
 
+    /// A set spotted from heart rate, still going: the rest's graph continued, a line where the set began,
+    /// and the set's time in green.
+    private func liveSet(_ sp: TBRestCoach.SpottedSet, _ now: Date) -> some View {
+        let restStart = sp.start.addingTimeInterval(-sp.restBefore)
+        let points = coach.samples.filter { $0.at >= restStart }
+        let hr = coach.heartRate
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                tbCaps("Set \(sp.setNumber)", .tbProteinC)
+                Spacer()
+                Text("spotted from heart rate").font(.caption2).foregroundColor(.tbMuted)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(hr.map(String.init) ?? "—").font(.system(size: 28, weight: .bold)).monospacedDigit()
+                    .foregroundColor(TBGymHeartStrip.heartColor)
+                Text("bpm").font(.subheadline).foregroundColor(.tbMuted)
+                Spacer()
+                Text(TBSessionTimer.clock(now.timeIntervalSince(sp.start))).font(.system(size: 22, weight: .bold))
+                    .monospacedDigit().foregroundColor(.tbProteinC)
+            }
+            if points.count >= 2 {
+                Chart {
+                    ForEach(Array(points.enumerated()), id: \.offset) { _, p in
+                        LineMark(x: .value("Seconds", p.at.timeIntervalSince(restStart)), y: .value("bpm", p.bpm))
+                            .foregroundStyle(TBGymHeartStrip.heartColor)
+                            .lineStyle(StrokeStyle(lineWidth: 2.2, lineJoin: .round))
+                    }
+                    RuleMark(x: .value("Set", sp.restBefore))
+                        .foregroundStyle(Color.tbProteinC.opacity(0.8))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                }
+                .chartXScale(domain: 0...max(now.timeIntervalSince(restStart), sp.restBefore + 30))
+                .chartYScale(domain: .automatic(includesZero: false))
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .frame(height: 62)
+            }
+            Text("Rested \(TBSessionTimer.clock(sp.restBefore)) · it asks to log the set when your heart rate drops")
+                .font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.tbProteinC.opacity(0.10)))
+    }
+
     private func ready(_ r: TBRestCoach.Rest, _ done: Date) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -289,6 +336,7 @@ struct TBRestSettingsView: View {
     @State private var mode = TBRestSettings.mode
     @State private var nudge = TBRestSettings.nudge
     @State private var notify = TBRestSettings.notify
+    @State private var spot = TBRestSettings.spotSets
 
     var body: some View {
         NavigationStack {
@@ -299,6 +347,7 @@ struct TBRestSettingsView: View {
                     }
                     Toggle("Nudge if still resting", isOn: $nudge).tint(.tbGold)
                     Toggle("Phone notification backup", isOn: $notify).tint(.tbGold)
+                    Toggle("Spot sets from heart rate", isOn: $spot).tint(.tbGold)
                 } footer: {
                     if mode == .smart {
                         Text("Heavy 2:00–3:30 · Medium 1:30–2:30 · Light 1:00–2:00")
@@ -322,6 +371,7 @@ struct TBRestSettingsView: View {
             .onChange(of: mode) { _, v in TBRestSettings.mode = v }
             .onChange(of: nudge) { _, v in TBRestSettings.nudge = v }
             .onChange(of: notify) { _, v in TBRestSettings.notify = v }
+            .onChange(of: spot) { _, v in TBRestSettings.spotSets = v }
         }
         .presentationDetents([.medium])
     }

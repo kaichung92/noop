@@ -387,7 +387,14 @@ struct TBGymView: View {
             }
         }
 
-        if isToday, coach.rest != nil {
+        // A set heart rate spotted and you haven't logged: a live row while it runs, then a draft to tick.
+        let sp = isToday ? coach.spotted.flatMap { $0.exercise == l.name ? $0 : nil } : nil
+        if let sp {
+            if l.sets.isEmpty { Divider().overlay(Color.tbStroke).padding(.top, 10) }
+            spottedRow(sp, l)
+        }
+
+        if isToday, coach.rest != nil || sp?.isLive == true {
             let more: Bool = l.target.map { l.sets.count < $0 } ?? true
             let setLabel = l.target.map { "set \(l.sets.count + 1) of \($0)" } ?? "set \(l.sets.count + 1)"
             TBRecoveryPanel(readyLabel: more ? setLabel : (nextAfter(l)?.name ?? "finish up"))
@@ -395,16 +402,81 @@ struct TBGymView: View {
         }
 
         HStack(spacing: 8) {
-            Button { setEdit = TBSetEdit(name: l.name, index: nil) } label: {
-                Text("+ Log set \(l.sets.count + 1)").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(TBPillButtonStyle(prominent: true))
-            if let lastSet = l.sets.last {
-                Button("Same again") { addSet(lastSet, to: l.name) }
+            if let sp, !sp.isLive, let lastSet = l.sets.last {
+                // The draft's one-tap answer: the guess from the last set, or Edit for other numbers.
+                Button { addSet(lastSet, to: l.name) } label: {
+                    Text("✓ Log set \(l.sets.count + 1) · \(TBGymStore.kg(lastSet.weight)) × \(lastSet.reps)")
+                        .lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(TBPillButtonStyle(prominent: true))
+                Button("Edit") { setEdit = TBSetEdit(name: l.name, index: nil) }
                     .buttonStyle(TBPillButtonStyle())
+            } else {
+                Button { setEdit = TBSetEdit(name: l.name, index: nil) } label: {
+                    Text("+ Log set \(l.sets.count + 1)").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(TBPillButtonStyle(prominent: true))
+                if let lastSet = l.sets.last {
+                    Button("Same again") { addSet(lastSet, to: l.name) }
+                        .buttonStyle(TBPillButtonStyle())
+                }
             }
         }
         .padding(.top, 12)
+    }
+
+    /// The spotted set's row under the logged ones. Live: "● in progress" in green (the clock is in the
+    /// panel below, so it isn't shown twice) and "Not a set" for a wrong guess, such as walking to the rack.
+    /// Draft: a dashed row with the guess from the last set and ✓; tap it for other numbers.
+    private func spottedRow(_ sp: TBRestCoach.SpottedSet, _ l: TBExerciseLog) -> some View {
+        let n = l.sets.count + 1
+        let guess = l.sets.last
+        return HStack(spacing: 10) {
+            Text("\(n)").font(.footnote).monospacedDigit()
+                .foregroundColor(sp.isLive ? .tbProteinC : .tbMuted).frame(width: 16, alignment: .leading)
+            if sp.isLive {
+                Circle().fill(Color.tbProteinC).frame(width: 7, height: 7)
+                Text("in progress").font(.caption.weight(.semibold)).foregroundColor(.tbProteinC)
+                Spacer()
+                Button("Not a set") { coach.notASet() }
+                    .font(.caption).foregroundColor(.tbMuted)
+                    .buttonStyle(.plain)
+            } else {
+                Text(guess.map { "\(TBGymStore.kg($0.weight)) × \($0.reps)?" } ?? "Set \(n)?")
+                    .font(.system(size: 16, weight: .semibold)).monospacedDigit().foregroundColor(.tbMuted)
+                Spacer()
+                if let end = sp.end {
+                    Text(TBSessionTimer.clock(end.timeIntervalSince(sp.start))).font(.caption).monospacedDigit()
+                        .foregroundColor(.tbMuted)
+                }
+                if let guess {
+                    Button { addSet(guess, to: l.name) } label: {
+                        Image(systemName: "checkmark.circle.fill").font(.title3).foregroundColor(.tbGold)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Log set \(n) as \(TBGymStore.kg(guess.weight)) × \(guess.reps)")
+                }
+            }
+        }
+        .padding(.vertical, 5).padding(.horizontal, 8)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            if sp.isLive {
+                shape.fill(Color.tbProteinC.opacity(0.10))
+            } else {
+                shape.strokeBorder(Color.tbGold.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+        }
+        .padding(.horizontal, -8)
+        .contentShape(Rectangle())
+        .contextMenu {
+            if !sp.isLive {
+                Button { setEdit = TBSetEdit(name: l.name, index: nil) } label: { Label("Log with other numbers", systemImage: "pencil") }
+            }
+            Button { coach.notASet() } label: { Label("Not a set", systemImage: "xmark.circle") }
+        }
+        .onTapGesture { if !sp.isLive { setEdit = TBSetEdit(name: l.name, index: nil) } }
+        .accessibilityHint(sp.isLive ? "Spotted from heart rate" : "Spotted from heart rate. Tap to log")
     }
 
     @ViewBuilder
@@ -792,7 +864,7 @@ struct TBTimelineRail: View {
 // MARK: - Session and rest bar
 
 /// Above the tab bar while a session or a rest is running: the session's time, the rest count-up with
-/// restart and stop, and Finish while not resting.
+/// restart and stop, and Finish while not resting (with a set spotted from heart rate, its time).
 struct TBGymSessionBar: View {
     let onFinish: () -> Void
     /// Bumped by the buttons so the bar redraws at once rather than on the next tick.
@@ -862,6 +934,15 @@ struct TBGymSessionBar: View {
                         }
                         .accessibilityLabel("Stop rest timer")
                     } else {
+                        // A set spotted from heart rate: its time in green where the rest was.
+                        if let sp = TBRestCoach.shared.spotted, sp.isLive {
+                            if session { Rectangle().fill(Color.tbStroke).frame(width: 0.5, height: 30) }
+                            VStack(alignment: .leading, spacing: 1) {
+                                tbCaps("Set \(sp.setNumber)", .tbProteinC)
+                                Text(TBSessionTimer.clock(ctx.date.timeIntervalSince(sp.start)))
+                                    .font(.system(size: 17, weight: .semibold)).monospacedDigit().foregroundColor(.tbProteinC)
+                            }
+                        }
                         Spacer()
                         if let hr = TBRestCoach.shared.heartRate {
                             Text("♥ \(hr)").font(.system(size: 15, weight: .semibold)).monospacedDigit()

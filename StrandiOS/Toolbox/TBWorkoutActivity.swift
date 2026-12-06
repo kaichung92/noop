@@ -50,7 +50,11 @@ enum TBWorkoutActivity {
                 detail = current.cardio.isEmpty ? current.target.map { "\($0) min planned" } : TBGymStore.cardioText(current.cardio)
             } else {
                 let n = current.sets.count
-                if resting {
+                if let sp = TBRestCoach.shared.spotted, sp.isLive, sp.exercise == current.name {
+                    status = "Set \(n + 1) · spotted"
+                } else if resting, let sp = TBRestCoach.shared.spotted, !sp.isLive, sp.exercise == current.name {
+                    status = "Resting after set \(n + 1) · log it"
+                } else if resting {
                     status = rest?.doneAt != nil ? "Ready for set \(n + 1)" : "Resting after set \(max(n, 1))"
                 } else {
                     status = current.target.map { "Set \(n + 1) of \($0)" } ?? "Set \(n + 1)"
@@ -74,7 +78,9 @@ enum TBWorkoutActivity {
         // (Kai, 6 Dec: "how long I have rested instead of how long more to rest"). With no end date the
         // widget's clock counts up; "Ready for set N" in the status says when heart rate says go. Working:
         // count up from the session's start.
-        let stageStart = resting ? (restStart ?? now) : (TBSessionTimer.startDate(today) ?? now)
+        // A set spotted from heart rate counts up from where the climb began.
+        let liveSet = TBRestCoach.shared.spotted.flatMap { $0.isLive ? $0.start : nil }
+        let stageStart = resting ? (restStart ?? now) : (liveSet ?? TBSessionTimer.startDate(today) ?? now)
         let restEnds: Date? = nil
         // The rest ring: it fills toward the rest's target (the heart-rate window's latest, or the fixed rest),
         // and shows full and green once heart rate says ready.
