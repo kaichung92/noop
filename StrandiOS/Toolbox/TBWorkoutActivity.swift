@@ -76,8 +76,20 @@ enum TBWorkoutActivity {
         // count up from the session's start.
         let stageStart = resting ? (restStart ?? now) : (TBSessionTimer.startDate(today) ?? now)
         let restEnds: Date? = nil
+        // The rest ring: it fills toward the rest's target (the heart-rate window's latest, or the fixed rest),
+        // and shows full and green once heart rate says ready.
+        var restTarget: Date?
+        if resting, let start = restStart {
+            if let r = rest, r.maxRest > 0 {
+                restTarget = start.addingTimeInterval(r.maxRest)
+            } else if let s = TBRestSettings.mode.seconds {
+                restTarget = start.addingTimeInterval(s)
+            }
+        }
+        let ready = resting && rest?.doneAt != nil
         return LiftActivityAttributes.ContentState(
             isResting: resting, exercise: exercise, status: status, detail: detail, bpm: bpm, next: next,
-            stageStartedAt: stageStart, restEndsAt: restEnds)
+            stageStartedAt: stageStart, restEndsAt: restEnds,
+            restTargetAt: restTarget, restReady: resting ? ready : nil, readyBpm: resting ? rest?.ready : nil)
     }
 }

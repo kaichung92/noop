@@ -35,10 +35,19 @@ public struct LiftActivityAttributes: ActivityAttributes {
         public var stageStartedAt: Date
         /// When the running rest is due to end; the widget counts DOWN to it. Nil while working.
         public var restEndsAt: Date?
+        /// Toolbox (fork): the rest's TARGET while the clock counts up, so the widget can fill a ring and a
+        /// bar toward it (`ProgressView(timerInterval:)` ticks on its own). Nil when there is no target, and
+        /// always nil alongside `restEndsAt`. Optional, so a state encoded before it existed still decodes.
+        public var restTargetAt: Date?
+        /// Toolbox (fork): heart rate says the rest is done. The banner turns green and the ring shows full.
+        public var restReady: Bool?
+        /// Toolbox (fork): the heart rate the rest is waiting for, shown as "ready at ♥ 105". Nil = time only.
+        public var readyBpm: Int?
 
         public init(isResting: Bool, exercise: String, status: String, detail: String?,
                     bpm: Int?, next: String,
-                    stageStartedAt: Date, restEndsAt: Date?) {
+                    stageStartedAt: Date, restEndsAt: Date?,
+                    restTargetAt: Date? = nil, restReady: Bool? = nil, readyBpm: Int? = nil) {
             self.isResting = isResting
             self.exercise = exercise
             self.status = status
@@ -47,6 +56,9 @@ public struct LiftActivityAttributes: ActivityAttributes {
             self.next = next
             self.stageStartedAt = stageStartedAt
             self.restEndsAt = restEndsAt
+            self.restTargetAt = restTargetAt
+            self.restReady = restReady
+            self.readyBpm = readyBpm
         }
     }
 
