@@ -23,7 +23,8 @@ final class TBToolboxRouter {
     func startWorkout() {
         let gym = TBGymStore.shared
         let today = Date()
-        let resting = TBDayTypeStore.shared.assignments[TBGymStore.key(today)] == .rest
+        // Day types run on NOOP's day (as Calories does), not the calendar date.
+        let resting = TBDayTypeStore.shared.assignments[TBDay.todayKey()] == .rest
         if gym.workout(today).isEmpty, let plan = gym.activePlan, !plan.days.isEmpty, !resting {
             gym.startPlanDay(gym.nextPlanDay, on: today)
         }
@@ -164,12 +165,15 @@ struct TBToolboxHubView: View {
         let hidden = TBHubPrefs.hidden(hiddenCSV)
         let list = TBHubPrefs.order(orderCSV).filter { !hidden.contains($0) }
         guard smartOrder else { return list }
-        let assigned = TBDayTypeStore.shared.assignments[todayKey]
+        // Today's day type as the header chip shows it (hand-set or picked for you), on NOOP's day.
+        let types = TBDayTypeStore.shared
+        let typeKey = TBDay.todayKey()
+        let assigned: TBDayType? = types.enabled ? types.type(on: typeKey, today: typeKey).type : types.assignments[typeKey]
         return TBHubPrefs.smartOrder(
             list,
             hour: Calendar.current.component(.hour, from: Date()),
             weighedToday: bodyStore.entries.contains { $0.date == todayKey },
-            // Set by hand wins; otherwise an active plan means a training day is expected.
+            // The day type wins; with day types off and none set, an active plan means a training day.
             trainingToday: assigned.map { $0 == .training } ?? (gym.activePlan != nil),
             trainedToday: gym.workout(Date()).contains { !$0.sets.isEmpty })
     }
