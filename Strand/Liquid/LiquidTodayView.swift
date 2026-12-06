@@ -2571,7 +2571,9 @@ private struct LiquidLiveHR: View {
                     }
                 }
                 #if os(iOS)
-                .gesture(touchScrubGesture)
+                // Toolbox (fork): a UIKit hold on iOS 18+, so a vertical drag that starts here still
+                // scrolls Today (see TBHoldToScrub). iOS 17 keeps the SwiftUI gesture.
+                .modifier(LiquidHRScrubModifier(gesture: touchScrubGesture, onScrub: touchScrub))
                 #endif
                 HStack {
                     stat(String(localized: "Min"), series.min())
@@ -2641,6 +2643,23 @@ private struct LiquidLiveHR: View {
     }
 
     #if os(iOS)
+    /// Toolbox (fork): the scrub driver for `TBHoldToScrub`. A location moves the crosshair (with the
+    /// engage haptic on the first one), nil clears it, the same state the SwiftUI gesture below drives.
+    private func touchScrub(_ x: CGFloat?) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        guard let x else {
+            scrubEngaged = false
+            withTransaction(transaction) { scrubX = nil }
+            return
+        }
+        if !scrubEngaged {
+            scrubEngaged = true
+            StrandHaptic.selection.play()
+        }
+        withTransaction(transaction) { scrubX = x }
+    }
+
     private var touchScrubGesture: some Gesture {
         LongPressGesture(minimumDuration: 0.25, maximumDistance: 8)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
@@ -2665,6 +2684,24 @@ private struct LiquidLiveHR: View {
     }
     #endif
 }
+
+#if os(iOS)
+/// Toolbox (fork): attaches the heart rate card's scrub. iOS 18+ uses the UIKit hold (`TBHoldToScrub`),
+/// which lets a drag that moves before the hold lands scroll the page; iOS 17 keeps the SwiftUI gesture.
+private struct LiquidHRScrubModifier<G: Gesture>: ViewModifier {
+    var gesture: G
+    var onScrub: (CGFloat?) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.gesture(TBHoldToScrub(onScrub: onScrub))
+        } else {
+            content.gesture(gesture)
+        }
+    }
+}
+#endif
 
 /// Static technical grid behind the live trace. Canvas draws only when layout/style changes, so the
 /// incoming heart-rate samples remain the card's sole animation driver.
