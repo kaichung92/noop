@@ -231,7 +231,7 @@ struct TBWorkoutsHomeView: View {
 
     private func weekKeys(offset: Int) -> [Date] {
         let cal = Self.calendar
-        guard let start = cal.dateInterval(of: .weekOfYear, for: Date())?.start,
+        guard let start = cal.dateInterval(of: .weekOfYear, for: TBHubCalendar.today)?.start,
               let s = cal.date(byAdding: .weekOfYear, value: offset, to: start) else { return [] }
         return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: s) }
     }

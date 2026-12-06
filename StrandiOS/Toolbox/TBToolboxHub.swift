@@ -356,7 +356,7 @@ struct TBToolboxHubView: View {
     /// The Monday the shown week starts on.
     private var weekStart: Date {
         let cal = Self.calendar
-        let start = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
+        let start = cal.dateInterval(of: .weekOfYear, for: TBHubCalendar.today)?.start ?? TBHubCalendar.today
         return cal.date(byAdding: .weekOfYear, value: weekOffset, to: start) ?? start
     }
 
@@ -368,7 +368,7 @@ struct TBToolboxHubView: View {
     private var periodTitle: String {
         let cal = Self.calendar
         if span == .month {
-            let start = cal.dateInterval(of: .month, for: Date())?.start ?? Date()
+            let start = cal.dateInterval(of: .month, for: TBHubCalendar.today)?.start ?? TBHubCalendar.today
             let month = cal.date(byAdding: .month, value: monthOffset, to: start) ?? start
             return month.formatted(.dateTime.month(.wide).year())
         }
@@ -391,7 +391,7 @@ struct TBToolboxHubView: View {
         withAnimation(.easeOut(duration: 0.2)) {
             if new == .month {
                 let cal = Self.calendar
-                let nowMonth = cal.dateInterval(of: .month, for: Date())?.start ?? Date()
+                let nowMonth = cal.dateInterval(of: .month, for: TBHubCalendar.today)?.start ?? TBHubCalendar.today
                 let shownMonth = cal.dateInterval(of: .month, for: weekStart)?.start ?? nowMonth
                 monthOffset = min(cal.dateComponents([.month], from: nowMonth, to: shownMonth).month ?? 0, 0)
             }
@@ -402,7 +402,7 @@ struct TBToolboxHubView: View {
     /// Zooms from the month into the week holding `day`.
     private func openWeek(containing day: Date) {
         let cal = Self.calendar
-        let now = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
+        let now = cal.dateInterval(of: .weekOfYear, for: TBHubCalendar.today)?.start ?? TBHubCalendar.today
         let target = cal.dateInterval(of: .weekOfYear, for: day)?.start ?? now
         let weeks = Int((target.timeIntervalSince(now) / (7 * 86_400)).rounded())
         withAnimation(.easeOut(duration: 0.2)) {
@@ -417,6 +417,9 @@ enum TBHubSpan: Hashable { case week, month }
 
 /// Weeks start on Monday on the hub, as on the Workouts screen.
 enum TBHubCalendar {
+    /// NOOP's day (before 04:00 that is still yesterday), so paging agrees with the deficit card.
+    @MainActor static var today: Date { TBDay.todayDate() }
+
     static var calendar: Calendar {
         var c = Calendar(identifier: .gregorian)
         c.firstWeekday = 2
@@ -485,7 +488,7 @@ private struct TBHubWeightWeek: View {
 
     var body: some View {
         let cal = TBHubCalendar.calendar
-        let thisWeek = cal.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
+        let thisWeek = cal.dateInterval(of: .weekOfYear, for: TBHubCalendar.today)?.start ?? TBHubCalendar.today
         let start = cal.date(byAdding: .weekOfYear, value: weekOffset, to: thisWeek) ?? thisWeek
         let lastStart = cal.date(byAdding: .day, value: -7, to: start) ?? start
         let nextStart = cal.date(byAdding: .day, value: 7, to: start) ?? start
@@ -609,7 +612,7 @@ private struct TBHubMonthView: View {
 
     var body: some View {
         let cal = TBHubCalendar.calendar
-        let thisMonth = cal.dateInterval(of: .month, for: Date())?.start ?? Date()
+        let thisMonth = cal.dateInterval(of: .month, for: TBHubCalendar.today)?.start ?? TBHubCalendar.today
         let monthStart = cal.date(byAdding: .month, value: monthOffset, to: thisMonth) ?? thisMonth
         let monthEnd = cal.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
         let startKey = TBGymStore.key(monthStart)
@@ -632,7 +635,7 @@ private struct TBHubMonthView: View {
         let data = TBEnergyData(repo: repo, profile: profile, food: food, bodyStore: bodyStore)
         var out: [Week] = []
         var w = cal.dateInterval(of: .weekOfYear, for: monthStart)?.start ?? monthStart
-        while w < monthEnd, w <= Date() {
+        while w < monthEnd, w <= TBHubCalendar.today {
             let keys = (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: w) }.map(TBGymStore.key)
             let lifts = keys.filter { k in (gym.workouts[k] ?? []).contains { !$0.sets.isEmpty } }.count
             let weights = bodyStore.entries.filter { keys.contains($0.date) }.map(\.weight)
@@ -680,7 +683,7 @@ private struct TBHubMonthView: View {
         let key = TBGymStore.key(d)
         let trained = (gym.workouts[key] ?? []).contains { !$0.sets.isEmpty }
         let tint: Color? = day?.onTarget.map { $0 ? Color.tbProteinC : Color.tbLossRed }
-        let future = day?.isFuture ?? (key > TBGymStore.key(Date()))
+        let future = day?.isFuture ?? (key > TBGymStore.key(TBHubCalendar.today))
         return Button { openWeek(d) } label: {
             VStack(spacing: 1) {
                 Text(d.formatted(.dateTime.day())).font(.system(size: 9)).foregroundColor(.tbMuted)
