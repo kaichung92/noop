@@ -329,6 +329,41 @@ struct TBGymView: View {
         .padding(16)
         .background(NoopPanelSurface(cornerRadius: 22))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.tbGold.opacity(0.75), lineWidth: 1))
+        // One menu for the whole card. Inside a List row, iOS lifts the entire row on a long press and shows
+        // a single menu, so a menu on each set row came up as one Edit/Delete for an unnamed set. This one
+        // names every set; a tap on a set row still opens it directly.
+        .contextMenu { focusMenu(l, def) }
+    }
+
+    @ViewBuilder
+    private func focusMenu(_ l: TBExerciseLog, _ def: TBExerciseDef) -> some View {
+        if def.isCardio {
+            ForEach(Array(l.cardio.enumerated()), id: \.element.id) { j, b in
+                Button { cardioEdit = TBSetEdit(name: l.name, index: j) } label: {
+                    Label("Edit \(TBGymStore.boutText(b))", systemImage: "pencil")
+                }
+            }
+        } else {
+            let sp = isToday ? coach.spotted.flatMap { $0.exercise == l.name ? $0 : nil } : nil
+            if let sp {
+                if !sp.isLive {
+                    Button { setEdit = TBSetEdit(name: l.name, index: nil) } label: {
+                        Label("Log set \(l.sets.count + 1) with other numbers", systemImage: "pencil")
+                    }
+                }
+                Button { coach.notASet() } label: { Label("Not a set", systemImage: "xmark.circle") }
+            }
+            ForEach(Array(l.sets.enumerated()), id: \.offset) { j, s in
+                Button { setEdit = TBSetEdit(name: l.name, index: j) } label: {
+                    Label("Edit set \(j + 1) · \(TBGymStore.kg(s.weight)) × \(s.reps)", systemImage: "pencil")
+                }
+            }
+            if let last = l.sets.indices.last {
+                Button(role: .destructive) { deleteSet(l.name, last) } label: {
+                    Label("Delete set \(last + 1)", systemImage: "trash")
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -380,10 +415,7 @@ struct TBGymView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .contextMenu {
-                    Button { setEdit = TBSetEdit(name: l.name, index: j) } label: { Label("Edit", systemImage: "pencil") }
-                    Button(role: .destructive) { deleteSet(l.name, j) } label: { Label("Delete", systemImage: "trash") }
-                }
+                .accessibilityHint("Edit or delete this set")
             }
         }
 
@@ -469,12 +501,6 @@ struct TBGymView: View {
         }
         .padding(.horizontal, -8)
         .contentShape(Rectangle())
-        .contextMenu {
-            if !sp.isLive {
-                Button { setEdit = TBSetEdit(name: l.name, index: nil) } label: { Label("Log with other numbers", systemImage: "pencil") }
-            }
-            Button { coach.notASet() } label: { Label("Not a set", systemImage: "xmark.circle") }
-        }
         .onTapGesture { if !sp.isLive { setEdit = TBSetEdit(name: l.name, index: nil) } }
         .accessibilityHint(sp.isLive ? "Spotted from heart rate" : "Spotted from heart rate. Tap to log")
     }
