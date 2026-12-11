@@ -192,7 +192,7 @@ final class TBRestCoach {
     }
 
     /// A set spotted from heart rate and not yet logged. Live while `end` is nil (the rest stopped at
-    /// `start`); a draft once heart rate has dropped from the set's peak and the next rest is counting.
+    /// `start`); a draft once heart rate has come off the set's peak and the next rest is counting.
     struct SpottedSet: Equatable {
         let exercise: String
         /// The set's number (1-based) on that exercise.
@@ -224,8 +224,9 @@ final class TBRestCoach {
     @ObservationIgnored private var stoppedRest: Rest?
 
     // Set spotting thresholds: a climb of `climbBy` over the rest's low for `holdFor` seconds, no earlier
-    // than `earliest` into the rest; a drop of `dropBy` from the set's peak for `holdFor` seconds.
-    static let climbBy = 15, dropBy = 6
+    // than `earliest` into the rest. The set is over once its peak has stood for `holdFor` seconds and
+    // heart rate is `dropBy` under it.
+    static let climbBy = 15, dropBy = 3
     static let holdFor: TimeInterval = 8, earliest: TimeInterval = 45
 
     /// Readings from the last two hours.
@@ -484,17 +485,20 @@ final class TBRestCoach {
         return after.first { !done($0) && !isCardio($0.name) }?.name ?? rested
     }
 
-    /// During a live spotted set: follow its peak, and once heart rate has dropped `dropBy` from it for
-    /// `holdFor` s, the set is over. It becomes a draft to log, and the next rest starts from the peak.
+    /// During a live spotted set: follow its peak, and once the peak has stood for `holdFor` s and heart
+    /// rate is `dropBy` under it, the set is over. It becomes a draft to log, and the next rest starts
+    /// counting from 0:00 there and then.
     private func watchSet(_ sp: SpottedSet, now: Date) {
         var sp = sp
         // A "set" still going after 10 minutes was something else: let it go, and the rest with it.
         if now.timeIntervalSince(sp.start) > 600 { spotted = nil; stoppedRest = nil; return }
         if let hr = heartRate, hr > sp.peak { sp.peak = hr; sp.peakAt = now }
+        // Heart rate keeps climbing for a while after the last rep, so waiting for a long, steady fall left
+        // the set's clock running well into the rest. A peak that has stood for `holdFor` s with heart rate
+        // now under it is enough.
         let after = samples.filter { $0.at > sp.peakAt }
-        let held = after.filter { now.timeIntervalSince($0.at) <= Self.holdFor }
         let dropped = after.count >= 5 && now.timeIntervalSince(sp.peakAt) >= Self.holdFor
-            && !held.isEmpty && held.allSatisfy { $0.bpm <= sp.peak - Self.dropBy }
+            && (heartRate ?? after.last!.bpm) <= sp.peak - Self.dropBy
         guard dropped else {
             if sp != spotted { spotted = sp }
             return
@@ -506,10 +510,11 @@ final class TBRestCoach {
         let mode = TBRestSettings.mode
         guard mode != .off, let base else { return }
         let ready: Int? = base.ready == nil ? nil : readyLine(peak: sp.peak)
-        rest = Rest(exercise: sp.exercise, setNumber: sp.setNumber, start: sp.peakAt,
+        // The rest starts from 0:00 now, when the set is called over, not back at the peak.
+        rest = Rest(exercise: sp.exercise, setNumber: sp.setNumber, start: now,
                     minRest: base.minRest, maxRest: base.maxRest, ready: ready, peak: sp.peak)
-        TBRestTimer.start(after: "\(sp.exercise) · set \(sp.setNumber)", at: sp.peakAt)
-        scheduleNotification(at: sp.peakAt.addingTimeInterval(base.maxRest))
+        TBRestTimer.start(after: "\(sp.exercise) · set \(sp.setNumber)", at: now)
+        scheduleNotification(at: now.addingTimeInterval(base.maxRest))
     }
 
     /// Buzzes the strap if it's connected and bonded. False when it couldn't.
