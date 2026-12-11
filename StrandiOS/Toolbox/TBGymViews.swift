@@ -227,9 +227,11 @@ struct TBGymView: View {
         .sheet(item: $cardioEdit) { e in cardioSheet(e) }
         .alert("Finish workout", isPresented: $confirmFinish) {
             Button("Finish workout") {
-                TBSessionTimer.finish(TBGymStore.key(Date()))
+                let today = TBGymStore.key(Date())
+                TBSessionTimer.finish(today)
                 TBRestTimer.stop()
                 TBRestCoach.shared.stop()
+                Task { await TBSessionKcal.refresh(today) }
             }
             Button("Keep going", role: .cancel) {}
         } message: {
@@ -291,7 +293,10 @@ struct TBGymView: View {
     /// After logging on `l`: it stays up until its planned sets are done, then the next comes up.
     /// `before` = it had already reached them.
     private func afterLog(_ l: TBExerciseLog, before: Bool) {
-        if isToday { TBSessionTimer.touch(dayKey) }
+        if isToday {
+            TBGymPause.resume()
+            TBSessionTimer.touch(dayKey)
+        }
         logged += 1
         if !before && reachedTarget(l) {
             finished.insert(l.name)
@@ -309,6 +314,7 @@ struct TBGymView: View {
         l.sets.append(set)
         gym.update(l, on: day)
         if isToday {
+            TBGymPause.resume()
             TBRestTimer.start(after: "\(name) · set \(l.sets.count)")
             TBRestCoach.shared.setLogged(exercise: name, setIndex: l.sets.count - 1,
                                          repLow: l.repLow ?? gym.exercise(name).repLow)
@@ -807,6 +813,7 @@ struct TBGymView: View {
         if cardio > 0 { parts.append("\(TBGymStore.minutesText(cardio)) cardio") }
         if !TBSessionTimer.running(dayKey), let t = TBSessionTimer.elapsed(dayKey), t >= 60 {
             parts.append(TBGymStore.minutesText(t / 60))
+            if let b = TBSessionKcal.get(dayKey) { parts.append("\(Int(b.total.rounded())) kcal") }
         }
         return parts.joined(separator: " · ")
     }
@@ -816,9 +823,12 @@ struct TBGymView: View {
         let l = gym.workouts[today] ?? []
         let sets = l.reduce(0) { $0 + $1.sets.count }
         let done = l.filter(\.hasData).count
-        return [TBSessionTimer.clock(TBSessionTimer.elapsed(today) ?? 0),
-                "\(done) exercise\(done == 1 ? "" : "s")",
-                sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil].compactMap { $0 }.joined(separator: " · ")
+        let line = [TBSessionTimer.clock(TBSessionTimer.elapsed(today) ?? 0),
+                    "\(done) exercise\(done == 1 ? "" : "s")",
+                    sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil].compactMap { $0 }.joined(separator: " · ")
+        // The heart rate card keeps the session's calories up to date every half minute.
+        guard let b = TBSessionKcal.get(today) else { return line }
+        return line + "\n≈ \(Int(b.total.rounded())) kcal burned"
     }
 
     private func shortDate(_ key: String) -> String {
@@ -889,8 +899,9 @@ struct TBTimelineRail: View {
 
 // MARK: - Session and rest bar
 
-/// Above the tab bar while a session or a rest is running: the session's time, the rest count-up with
-/// restart and stop, and Finish while not resting (with a set spotted from heart rate, its time).
+/// Above the tab bar while a session or a rest is running: the session's time and a pause button, the rest
+/// count-up with restart and stop, and Finish while not resting (with a set spotted from heart rate, its
+/// time). While paused: the held times and Resume.
 struct TBGymSessionBar: View {
     let onFinish: () -> Void
     /// Bumped by the buttons so the bar redraws at once rather than on the next tick.
@@ -898,18 +909,53 @@ struct TBGymSessionBar: View {
     @State private var pickingStart = false
     @State private var startPick = Date()
 
+    /// Right after the session time, so it's there while resting too.
+    private var pauseButton: some View {
+        Button { TBGymPause.pause(); bump += 1 } label: {
+            Image(systemName: "pause.fill").font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.tbText)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(Color.tbTrack))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Pause session")
+    }
+
+    /// Paused: the rest is held where it was, and Resume takes the place of the rest's buttons and Finish.
+    @ViewBuilder
+    private func pausedPart(rest: Date?, now: Date) -> some View {
+        if let rest {
+            Rectangle().fill(Color.tbStroke).frame(width: 0.5, height: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                tbCaps("Rest held")
+                Text(TBSessionTimer.clock(now.timeIntervalSince(rest)))
+                    .font(.system(size: 17, weight: .semibold)).monospacedDigit().foregroundColor(.tbMuted)
+            }
+        }
+        Spacer(minLength: 4)
+        Button { TBGymPause.resume(); bump += 1 } label: { Label("Resume", systemImage: "play.fill") }
+            .buttonStyle(TBPillButtonStyle(prominent: true, compact: true))
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let today = TBGymStore.key(ctx.date)
             let rest = TBRestTimer.startedAt(now: ctx.date)
             let session = TBSessionTimer.running(today, now: ctx.date)
+            let pausedSince = TBSessionTimer.pausedSince(today, now: ctx.date)
             if rest != nil || session {
                 HStack(spacing: 10) {
                     if session {
                         // Tap the session time to fix it: a start that was tapped by accident, or a clock
                         // that should have started earlier.
                         Menu {
+                            if pausedSince == nil {
+                                Button("Pause session", systemImage: "pause") { TBGymPause.pause(); bump += 1 }
+                            } else {
+                                Button("Resume session", systemImage: "play") { TBGymPause.resume(); bump += 1 }
+                            }
                             Button("Restart timer from now", systemImage: "arrow.counterclockwise") {
+                                TBGymPause.resume()
                                 TBSessionTimer.setStart(today)
                                 bump += 1
                             }
@@ -918,6 +964,7 @@ struct TBGymSessionBar: View {
                                 pickingStart = true
                             }
                             Button("Discard session", systemImage: "xmark.circle", role: .destructive) {
+                                TBGymPause.resume()
                                 TBSessionTimer.discard(today)
                                 TBRestTimer.stop()
                                 TBRestCoach.shared.stop()
@@ -928,16 +975,24 @@ struct TBGymSessionBar: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 3) {
-                                    tbCaps("Session")
+                                    if let pausedSince {
+                                        tbCaps("Paused · \(TBSessionTimer.clock(ctx.date.timeIntervalSince(pausedSince)))", StrandPalette.metricAmber)
+                                    } else {
+                                        tbCaps("Session")
+                                    }
                                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 8)).foregroundColor(.tbMuted)
                                 }
                                 Text(TBSessionTimer.clock(TBSessionTimer.elapsed(today, now: ctx.date) ?? 0))
-                                    .font(.system(size: 17, weight: .semibold)).monospacedDigit().foregroundColor(.tbText)
+                                    .font(.system(size: 17, weight: .semibold)).monospacedDigit()
+                                    .foregroundColor(pausedSince == nil ? .tbText : .tbMuted)
                             }
                         }
-                        .accessibilityHint("Restart, set the start time, discard or finish the session")
+                        .accessibilityHint("Pause, restart, set the start time, discard or finish the session")
+                        if pausedSince == nil { pauseButton }
                     }
-                    if let rest {
+                    if pausedSince != nil {
+                        pausedPart(rest: rest, now: ctx.date)
+                    } else if let rest {
                         if session { Rectangle().fill(Color.tbStroke).frame(width: 0.5, height: 30) }
                         VStack(alignment: .leading, spacing: 1) {
                             tbCaps("Rest")

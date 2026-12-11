@@ -43,11 +43,15 @@ public struct LiftActivityAttributes: ActivityAttributes {
         public var restReady: Bool?
         /// Toolbox (fork): the heart rate the rest is waiting for, shown as "ready at ♥ 105". Nil = time only.
         public var readyBpm: Int?
+        /// Toolbox (fork): the session is paused; the clock stands still at this text ("32:14") instead of
+        /// ticking. Nil while running.
+        public var pausedClock: String?
 
         public init(isResting: Bool, exercise: String, status: String, detail: String?,
                     bpm: Int?, next: String,
                     stageStartedAt: Date, restEndsAt: Date?,
-                    restTargetAt: Date? = nil, restReady: Bool? = nil, readyBpm: Int? = nil) {
+                    restTargetAt: Date? = nil, restReady: Bool? = nil, readyBpm: Int? = nil,
+                    pausedClock: String? = nil) {
             self.isResting = isResting
             self.exercise = exercise
             self.status = status
@@ -59,6 +63,7 @@ public struct LiftActivityAttributes: ActivityAttributes {
             self.restTargetAt = restTargetAt
             self.restReady = restReady
             self.readyBpm = readyBpm
+            self.pausedClock = pausedClock
         }
     }
 

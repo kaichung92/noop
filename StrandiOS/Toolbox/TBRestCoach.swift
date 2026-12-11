@@ -232,6 +232,9 @@ final class TBRestCoach {
     /// Readings from the last two hours.
     private(set) var samples: [Sample] = []
 
+    /// Set while the gym session is paused: no rest checks, no set spotting, no "Rest's up" alert.
+    private(set) var pausedAt: Date?
+
     @ObservationIgnored private var subscription: AnyCancellable?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastSetAt: Date?
@@ -292,7 +295,7 @@ final class TBRestCoach {
             samples.removeAll { now.timeIntervalSince($0.at) > 7_200 }
         }
         let today = TBGymStore.key(now)
-        if TBSessionTimer.running(today, now: now) { TBGymHRStore.shared.addSessionSample(today, v) }
+        if pausedAt == nil, TBSessionTimer.running(today, now: now) { TBGymHRStore.shared.addSessionSample(today, v) }
     }
 
     // MARK: Sets
@@ -307,6 +310,7 @@ final class TBRestCoach {
         var restBefore = rest.map { Int(now.timeIntervalSince($0.start)) }.flatMap { $0 <= 900 ? $0 : nil }
         // A spotted set on this exercise is the set being logged: its rest is the one before the climb, and
         // its peak is the set's own (a draft's rest has already started from it).
+        pausedAt = nil
         let sp = spotted.flatMap { $0.exercise == exercise ? $0 : nil }
         if let sp {
             restBefore = Int(sp.restBefore)
@@ -366,6 +370,7 @@ final class TBRestCoach {
     }
 
     func stop() {
+        pausedAt = nil
         rest = nil
         spotted = nil
         stoppedRest = nil
@@ -386,12 +391,38 @@ final class TBRestCoach {
         stoppedRest = nil
     }
 
+    // MARK: Pause
+
+    /// The session was paused: hold the rest, and drop a set being spotted (its rest goes back as it was).
+    func pause(at now: Date = Date()) {
+        guard pausedAt == nil else { return }
+        if let sp = spotted, sp.isLive { notASet() }
+        pausedAt = now
+        cancelNotification()
+    }
+
+    /// The session carries on: the rest's clock moves on by the time paused, and its alert is booked again.
+    func resume(at now: Date = Date()) {
+        guard let p = pausedAt else { return }
+        pausedAt = nil
+        let d = max(0, now.timeIntervalSince(p))
+        lastSetAt = lastSetAt.map { $0.addingTimeInterval(d) }
+        guard var r = rest else { return }
+        r.start = r.start.addingTimeInterval(d)
+        r.belowSince = nil
+        r.doneAt = r.doneAt.map { $0.addingTimeInterval(d) }
+        r.spotFrom = now
+        rest = r
+        if r.doneAt == nil { scheduleNotification(at: r.start.addingTimeInterval(r.maxRest)) }
+    }
+
     // MARK: Checking
 
     private func tick() {
         let now = Date()
         syncRealtime(now: now)
         record(now)
+        if pausedAt != nil { return }
         if let sp = spotted, sp.isLive { watchSet(sp, now: now); return }
         guard var r = rest else { return }
         let elapsed = now.timeIntervalSince(r.start)
@@ -575,5 +606,26 @@ final class TBRestCoach {
     static func zone(_ bpm: Int) -> Int? {
         guard let set = AppModel.shared?.profile.hrZoneSet else { return nil }
         return set.zones.last { Double(bpm) >= $0.lower }?.number
+    }
+}
+
+/// Pausing a gym session: the session clock, the rest timer and the rest coach stop and start together.
+@MainActor
+enum TBGymPause {
+    static func pause(now: Date = Date()) {
+        let today = TBGymStore.key(now)
+        guard TBSessionTimer.running(today, now: now), !TBSessionTimer.paused(today, now: now) else { return }
+        TBRestTimer.pause(at: now)
+        TBRestCoach.shared.pause(at: now)
+        TBSessionTimer.pause(today, now: now)
+    }
+
+    /// No-op when the session isn't paused.
+    static func resume(now: Date = Date()) {
+        let today = TBGymStore.key(now)
+        guard TBSessionTimer.paused(today, now: now) else { return }
+        TBRestTimer.resume(at: now)
+        TBRestCoach.shared.resume(at: now)
+        TBSessionTimer.resume(today, now: now)
     }
 }

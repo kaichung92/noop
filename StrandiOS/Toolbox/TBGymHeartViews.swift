@@ -1,6 +1,8 @@
 import SwiftUI
 import Charts
 import StrandDesign
+import StrandAnalytics
+import WhoopProtocol
 
 /// Heart rate for the whole session on the gym log: the live reading and its zone, the session's average
 /// and max, and the session from its first set to now as a line, with a dot at each set's peak. The line
@@ -15,6 +17,8 @@ struct TBGymHeartStrip: View {
 
     /// The strap's stored readings since the session started, re-read every half minute.
     @State private var stored: [TBRestCoach.Sample] = []
+    /// The session's calories so far (or in all, once it has ended), worked out with `stored`.
+    @State private var burn: TBSessionKcal.Burn?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -27,6 +31,7 @@ struct TBGymHeartStrip: View {
             let segments = Self.segments(points)
             let marks = setMarks(since: start).filter { $0.at <= end }
             let stats = Self.stats(points)
+            let pauses = sessionStart == nil ? [] : TBSessionTimer.pauses(dayKey, now: ctx.date).filter { $0.upperBound > start && $0.lowerBound < end }
             VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "heart.fill").font(.subheadline).foregroundColor(Self.heartColor)
@@ -41,6 +46,12 @@ struct TBGymHeartStrip: View {
                     }
                     if points.count >= 2 {
                         Chart {
+                            // Paused stretches, shaded: their heart rate isn't counted.
+                            ForEach(Array(pauses.enumerated()), id: \.offset) { _, r in
+                                RectangleMark(xStart: .value("From", max(r.lowerBound, start)),
+                                              xEnd: .value("To", min(r.upperBound, end)))
+                                    .foregroundStyle(Color.tbMuted.opacity(0.14))
+                            }
                             // One line per stretch of readings, so a gap with no heart rate stays a gap
                             // instead of being bridged by a straight line.
                             ForEach(Array(segments.enumerated()), id: \.offset) { seg, list in
@@ -84,10 +95,9 @@ struct TBGymHeartStrip: View {
                                 }
                             }
                     }
-                    Text(sessionStart == nil ? "Last 30 minutes · the session starts with your first set"
-                                             : window?.running == true ? "This session · dots are your sets"
-                                             : "Session \(start.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened)) · dots are your sets")
+                    Text(footer(sessionStart: sessionStart, window: window, start: start, end: end, now: ctx.date))
                         .font(.caption2).foregroundColor(.tbMuted)
+                    if sessionStart != nil { burnRow(running: window?.running == true) }
                 }
                 .padding(14)
                 .background(NoopPanelSurface(cornerRadius: 20))
@@ -104,11 +114,15 @@ struct TBGymHeartStrip: View {
     /// sets after it, less five minutes) to now while it runs, else to when it ended. Nil when there is
     /// no session today.
     private func sessionWindow(now: Date) -> (start: Date, end: Date, running: Bool)? {
+        Self.sessionWindow(dayKey, now: now)
+    }
+
+    static func sessionWindow(_ dayKey: String, now: Date) -> (start: Date, end: Date, running: Bool)? {
         guard var start = TBSessionTimer.startDate(dayKey) else { return nil }
         let ended = TBSessionTimer.endDate(dayKey, now: now)
         // A session left open hours before the real workout (an early tap that kept the clock) would
         // stretch the graph across the whole day: start at the last unbroken run of sets instead.
-        let times = setTimes().filter { $0 >= start }
+        let times = setTimes(dayKey).filter { $0 >= start }
         if let first = times.first {
             var runStart = first
             for (a, b) in zip(times, times.dropFirst()) where b.timeIntervalSince(a) > TBSessionTimer.idle { runStart = b }
@@ -119,7 +133,7 @@ struct TBGymHeartStrip: View {
     }
 
     /// When each of today's sets was logged, oldest first (sets logged before times were kept have none).
-    private func setTimes() -> [Date] {
+    private static func setTimes(_ dayKey: String) -> [Date] {
         let prefix = dayKey + "|"
         return TBGymHRStore.shared.sets.compactMap { key, hr in
             key.hasPrefix(prefix) ? hr.at.map { Date(timeIntervalSince1970: $0) } : nil
@@ -147,9 +161,46 @@ struct TBGymHeartStrip: View {
     }
 
     private func loadStored() async {
-        guard let app = AppModel.shared, let window = sessionWindow(now: Date()) else { return }
-        let rows = await app.repo.hrSamples(from: Int(window.start.timeIntervalSince1970), to: Int(window.end.timeIntervalSince1970))
-        stored = rows.filter { $0.bpm > 0 }.map { TBRestCoach.Sample(at: Date(timeIntervalSince1970: TimeInterval($0.ts)), bpm: $0.bpm) }
+        burn = TBSessionKcal.get(dayKey)
+        guard let window = sessionWindow(now: Date()) else { return }
+        stored = await Self.storedSamples(window.start, window.end)
+        if let b = TBSessionKcal.work(dayKey, points: merged(since: window.start).filter { $0.at <= window.end }) { burn = b }
+    }
+
+    /// The strap's stored readings from `from` to `to`.
+    static func storedSamples(_ from: Date, _ to: Date) async -> [TBRestCoach.Sample] {
+        guard let app = AppModel.shared else { return [] }
+        let rows = await app.repo.hrSamples(from: Int(from.timeIntervalSince1970), to: Int(to.timeIntervalSince1970))
+        return rows.filter { $0.bpm > 0 }.map { TBRestCoach.Sample(at: Date(timeIntervalSince1970: TimeInterval($0.ts)), bpm: $0.bpm) }
+    }
+
+    private func footer(sessionStart: Date?, window: (start: Date, end: Date, running: Bool)?, start: Date, end: Date, now: Date) -> String {
+        guard sessionStart != nil else { return "Last 30 minutes · the session starts with your first set" }
+        if TBSessionTimer.paused(dayKey, now: now) { return "Paused · the shaded time isn't counted" }
+        let paused = TBSessionTimer.pausedTotal(dayKey, now: now)
+        let pausedText = paused >= 60 ? " · paused \(TBGymStore.minutesText(paused / 60))" : ""
+        if window?.running == true { return "This session\(pausedText) · dots are your sets" }
+        return "Session \(start.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened))\(pausedText) · dots are your sets"
+    }
+
+    /// The session's calories: so far while it runs; in all, with the part above resting, once it ends.
+    @ViewBuilder
+    private func burnRow(running: Bool) -> some View {
+        if let b = burn {
+            VStack(alignment: .leading, spacing: 2) {
+                Divider().overlay(Color.tbStroke).padding(.vertical, 4)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "flame.fill").font(.caption).foregroundColor(StrandPalette.metricAmber)
+                    Text("\(Int(b.total.rounded()))").font(.system(size: 17, weight: .bold)).monospacedDigit().foregroundColor(.tbText)
+                    Text(running ? "kcal so far" : "kcal").font(.caption).foregroundColor(.tbMuted)
+                    if !running {
+                        Text("· \(Int(b.active.rounded())) above resting").font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                    }
+                }
+                Text("From heart rate · already in today's burn").font(.caption2).foregroundColor(.tbMuted)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 
     /// Each set logged since `start` with its peak heart rate.
@@ -374,5 +425,74 @@ struct TBRestSettingsView: View {
             .onChange(of: spot) { _, v in TBRestSettings.spotSets = v }
         }
         .presentationDetents([.medium])
+    }
+}
+
+/// A gym session's calories from heart rate, with NOOP's own workout model (`Calories.estimateBoutCalories`:
+/// Keytel above about 30% of heart rate reserve, resting rate below), the same one NOOP uses for a manual
+/// workout. Paused stretches are left out. Display only: today's burn already comes from NOOP's whole-day
+/// estimate from the strap, which includes the gym, so this is never added to the day's burn or target.
+/// The last figure worked out for a day is kept, so the summary line can show it once the card is gone.
+@MainActor
+enum TBSessionKcal {
+    struct Burn: Codable, Equatable {
+        var total: Double
+        /// Above what resting would have burned over the same time.
+        var active: Double
+    }
+
+    private static func key(_ date: String) -> String { "toolbox.gym.kcal.\(date)" }
+
+    static func get(_ date: String) -> Burn? {
+        UserDefaults.standard.data(forKey: key(date)).flatMap { try? JSONDecoder().decode(Burn.self, from: $0) }
+    }
+
+    /// Works the session out from `points` (oldest first) and keeps it. Nil, and nothing kept, with too
+    /// little heart rate to go on.
+    @discardableResult
+    static func work(_ date: String, points: [TBRestCoach.Sample]) -> Burn? {
+        guard let app = AppModel.shared,
+              let b = estimate(points, pauses: TBSessionTimer.pauses(date), app: app) else { return nil }
+        if let d = try? JSONEncoder().encode(b) { UserDefaults.standard.set(d, forKey: key(date)) }
+        return b
+    }
+
+    /// Works today's session out again from the strap's stored readings and the live ones, e.g. on Finish,
+    /// when the card may not be on screen.
+    static func refresh(_ date: String, now: Date = Date()) async {
+        guard let w = TBGymHeartStrip.sessionWindow(date, now: now) else { return }
+        let stored = await TBGymHeartStrip.storedSamples(w.start, w.end)
+        let live = TBRestCoach.shared.samples.filter { $0.at >= w.start && $0.at <= w.end }
+        let cut = live.first?.at ?? .distantFuture
+        work(date, points: stored.filter { $0.at >= w.start && $0.at < cut } + live)
+    }
+
+    private static func estimate(_ points: [TBRestCoach.Sample], pauses: [ClosedRange<Date>], app: AppModel) -> Burn? {
+        let p = app.profile
+        let profile = UserProfile(weightKg: p.weightKg, heightCm: p.heightCm, age: Double(p.age), sex: p.sex)
+        let resting = app.repo.today?.restingHr.map(Double.init) ?? StrainScorer.defaultRestingHR
+        // Stretches between pauses, each worked out on its own so no reading carries over a pause.
+        var stretches: [[TBRestCoach.Sample]] = [[]]
+        for pt in points.sorted(by: { $0.at < $1.at }) {
+            if pauses.contains(where: { $0.contains(pt.at) }) { continue }
+            if let prev = stretches[stretches.count - 1].last,
+               pauses.contains(where: { $0.lowerBound >= prev.at && $0.lowerBound < pt.at }) {
+                stretches.append([])
+            }
+            stretches[stretches.count - 1].append(pt)
+        }
+        var total = 0.0, seconds = 0.0
+        for s in stretches where s.count >= 2 {
+            let samples = s.map { HRSample(ts: Int($0.at.timeIntervalSince1970), bpm: $0.bpm) }
+            total += Calories.estimateBoutCalories(samples, profile: profile, hrmax: Double(p.hrMax), restingHR: resting).0
+            // The same time the model counted: each gap up to its 150 s cap, and a second for the last reading.
+            seconds += zip(samples, samples.dropFirst()).reduce(1.0) {
+                let g = Double($1.1.ts - $1.0.ts)
+                return $0 + (g > 0 ? min(g, WorkoutDetector.mergeGapS) : 1)
+            }
+        }
+        guard total > 0 else { return nil }
+        let active = max(0, total - TBBurnForecast.restingPerHour(p) * seconds / 3_600)
+        return Burn(total: total, active: active)
     }
 }

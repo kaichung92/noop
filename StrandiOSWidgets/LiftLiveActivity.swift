@@ -63,7 +63,8 @@ struct LiftLiveActivity: Widget {
                     Label {
                         Text(context.state.bpm.map(String.init) ?? "").monospacedDigit()
                     } icon: {
-                        Image(systemName: context.state.bpm == nil ? "dumbbell.fill" : "heart.fill")
+                        Image(systemName: context.state.pausedClock != nil ? "pause.fill"
+                              : context.state.bpm == nil ? "dumbbell.fill" : "heart.fill")
                     }
                     .font(Self.islandFont)
                     .foregroundStyle(context.state.bpm == nil ? tint : StrandPalette.metricRose)
@@ -104,6 +105,7 @@ struct LiftLiveActivity: Widget {
 
     /// Green while working, amber through the rest — the sheet's and the bar's colour language.
     private func tint(_ state: LiftActivityAttributes.ContentState) -> Color {
+        if state.pausedClock != nil { return StrandPalette.textTertiary }   // fork: paused
         if isReady(state) { return StrandPalette.statusPositive }   // fork: the rest is done, go
         return state.isResting ? StrandPalette.metricAmber : StrandPalette.statusPositive
     }
@@ -126,7 +128,7 @@ struct LiftLiveActivity: Widget {
     }
 
     private func showsRing(_ state: LiftActivityAttributes.ContentState) -> Bool {
-        hasRestTarget(state) || isReady(state)
+        state.pausedClock == nil && (hasRestTarget(state) || isReady(state))
     }
 
     /// Full and green once ready; otherwise amber, filling from the rest's start to its target.
@@ -219,6 +221,14 @@ struct LiftLiveActivity: Widget {
                 Image(systemName: "dumbbell.fill")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(tint(state))
+                    .overlay(alignment: .bottomTrailing) {
+                        // Fork: paused.
+                        if state.pausedClock != nil {
+                            Image(systemName: "pause.circle.fill").font(.system(size: 10))
+                                .foregroundStyle(StrandPalette.metricAmber)
+                                .offset(x: 4, y: 3)
+                        }
+                    }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(state.exercise)
@@ -300,7 +310,10 @@ struct LiftLiveActivity: Widget {
     /// nothing, so that end is pushed a day out — well beyond any session.
     private func clock(_ state: LiftActivityAttributes.ContentState, tint: Color) -> some View {
         Group {
-            if let ends = state.restEndsAt {
+            if let paused = state.pausedClock {
+                // Fork: a paused session's clock stands still.
+                Text(verbatim: paused)
+            } else if let ends = state.restEndsAt {
                 if ends > state.stageStartedAt {
                     Text(timerInterval: state.stageStartedAt...ends, countsDown: true)
                 } else {

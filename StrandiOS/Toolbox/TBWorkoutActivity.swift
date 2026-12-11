@@ -45,7 +45,12 @@ enum TBWorkoutActivity {
         let exercise: String
         let status: String
         var detail: String?
-        if let current {
+        let paused = TBSessionTimer.paused(today, now: now)
+        if paused {
+            // Paused: the clock stands still and nothing counts.
+            exercise = current?.name ?? (logs.isEmpty ? "Workout" : "All exercises done")
+            status = "Paused"
+        } else if let current {
             let def = gym.exercise(current.name)
             exercise = current.name
             if def.isCardio {
@@ -83,12 +88,13 @@ enum TBWorkoutActivity {
         // count up from the session's start.
         // A set spotted from heart rate counts up from where the climb began.
         let liveSet = TBRestCoach.shared.spotted.flatMap { $0.isLive ? $0.start : nil }
-        let stageStart = resting ? (restStart ?? now) : (liveSet ?? TBSessionTimer.startDate(today) ?? now)
+        // Working counts up the session's time less its pauses, the same as the session bar.
+        let stageStart = resting ? (restStart ?? now) : (liveSet ?? TBSessionTimer.clockStart(today, now: now) ?? now)
         let restEnds: Date? = nil
         // The rest ring: it fills toward the rest's target (the heart-rate window's latest, or the fixed rest),
         // and shows full and green once heart rate says ready.
         var restTarget: Date?
-        if resting, let start = restStart {
+        if resting, !paused, let start = restStart {
             if let r = rest, r.maxRest > 0 {
                 restTarget = start.addingTimeInterval(r.maxRest)
             } else if let s = TBRestSettings.mode.seconds {
@@ -99,6 +105,7 @@ enum TBWorkoutActivity {
         return LiftActivityAttributes.ContentState(
             isResting: resting, exercise: exercise, status: status, detail: detail, bpm: bpm, next: next,
             stageStartedAt: stageStart, restEndsAt: restEnds,
-            restTargetAt: restTarget, restReady: resting ? ready : nil, readyBpm: resting ? rest?.ready : nil)
+            restTargetAt: restTarget, restReady: resting ? ready : nil, readyBpm: resting ? rest?.ready : nil,
+            pausedClock: paused ? TBSessionTimer.clock(TBSessionTimer.elapsed(today, now: now) ?? 0) : nil)
     }
 }

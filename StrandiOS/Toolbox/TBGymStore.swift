@@ -815,33 +815,66 @@ enum TBRestTimer {
     private static let afterKey = "toolbox.gym.restAfter"
     static let maxSeconds: TimeInterval = 30 * 60
 
+    private static let pausedKey = "toolbox.gym.restPaused"
+
     static func start(after: String, at: Date = Date()) {
         UserDefaults.standard.set(at.timeIntervalSince1970, forKey: startKey)
         UserDefaults.standard.set(after, forKey: afterKey)
+        UserDefaults.standard.removeObject(forKey: pausedKey)
     }
 
     static func stop() {
         UserDefaults.standard.removeObject(forKey: startKey)
         UserDefaults.standard.removeObject(forKey: afterKey)
+        UserDefaults.standard.removeObject(forKey: pausedKey)
     }
 
-    /// When the current rest started, or nil if there isn't one (or it's gone stale).
+    /// Holds the rest where it is while the session is paused.
+    static func pause(at now: Date = Date()) {
+        guard UserDefaults.standard.double(forKey: startKey) > 0,
+              UserDefaults.standard.double(forKey: pausedKey) == 0 else { return }
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: pausedKey)
+    }
+
+    /// Carries on from where the rest was held: its start moves on by the time paused.
+    static func resume(at now: Date = Date()) {
+        let p = UserDefaults.standard.double(forKey: pausedKey)
+        guard p > 0 else { return }
+        UserDefaults.standard.removeObject(forKey: pausedKey)
+        let t = UserDefaults.standard.double(forKey: startKey)
+        if t > 0 { UserDefaults.standard.set(t + max(0, now.timeIntervalSince1970 - p), forKey: startKey) }
+    }
+
+    /// When the current rest started, or nil if there isn't one (or it's gone stale). While paused, the
+    /// start moves along with `now`, so `now - start` stays at the time rested when the pause began and
+    /// every clock built on it holds still.
     static func startedAt(now: Date = Date()) -> Date? {
         let t = UserDefaults.standard.double(forKey: startKey)
         guard t > 0 else { return nil }
         let d = Date(timeIntervalSince1970: t)
-        return now.timeIntervalSince(d) < maxSeconds ? d : nil
+        let p = UserDefaults.standard.double(forKey: pausedKey)
+        let ref = p > 0 ? Date(timeIntervalSince1970: p) : now
+        // A rest held by a pause that ran out (the session ended itself) is over too.
+        guard ref.timeIntervalSince(d) < maxSeconds, now.timeIntervalSince(ref) < TBSessionTimer.idle else { return nil }
+        return p > 0 ? d.addingTimeInterval(max(0, now.timeIntervalSince(ref))) : d
     }
 
     static var after: String { UserDefaults.standard.string(forKey: afterKey) ?? "" }
 }
 
-/// How long a day's workout lasts: from the first set logged (or a plan day started) to Finish. If you
-/// forget to finish, it ends on its own at your last set once you've been idle for 90 minutes.
+/// How long a day's workout lasts: from the first set logged (or a plan day started) to Finish, less any
+/// time paused. If you forget to finish, it ends on its own at your last set (or at the pause) once you've
+/// been idle for 90 minutes.
 enum TBSessionTimer {
     static let idle: TimeInterval = 90 * 60
 
-    private struct Session: Codable { var start: Double; var last: Double; var end: Double? }
+    /// `pausedAt` is set while paused; `pauses` are the finished pauses as [from, to] pairs. Both optional,
+    /// so a session saved before pausing existed still decodes.
+    private struct Session: Codable {
+        var start: Double; var last: Double; var end: Double?
+        var pausedAt: Double? = nil
+        var pauses: [[Double]]? = nil
+    }
 
     private static func key(_ date: String) -> String { "toolbox.gym.session.\(date)" }
 
@@ -858,8 +891,11 @@ enum TBSessionTimer {
     /// finished, or left idle past `idle`, is not reopened, so an old start never runs into a new workout.
     static func touch(_ date: String) {
         let now = Date().timeIntervalSince1970
-        if let s = read(date), s.end == nil, now - s.last < idle {
-            write(date, Session(start: s.start, last: now, end: nil))
+        if var s = read(date), s.end == nil, now - s.last < idle {
+            // Logging while paused carries on: the pause ends here.
+            if let p = s.pausedAt { s.pauses = (s.pauses ?? []) + [[p, now]]; s.pausedAt = nil }
+            s.last = now
+            write(date, s)
         } else {
             write(date, Session(start: now, last: now, end: nil))
         }
@@ -879,22 +915,85 @@ enum TBSessionTimer {
     }
 
     /// Starts the clock again from `at` (now by default), keeping the session going.
+    /// Pauses after the new start are kept, and so is a pause still going.
     static func setStart(_ date: String, _ at: Date = Date()) {
         let now = Date().timeIntervalSince1970
         let start = min(at.timeIntervalSince1970, now)
-        write(date, Session(start: start, last: now, end: nil))
+        let old = read(date).flatMap { $0.end == nil ? $0 : nil }
+        let kept = old?.pauses?.filter { ($0.first ?? 0) >= start }
+        let pausedAt = old?.pausedAt.flatMap { $0 >= start ? $0 : nil }
+        write(date, Session(start: start, last: pausedAt ?? now, end: nil, pausedAt: pausedAt,
+                            pauses: kept?.isEmpty == false ? kept : nil))
     }
 
     /// Drops the day's session: no timer, nothing to finish. Logged sets are untouched.
     static func discard(_ date: String) {
         UserDefaults.standard.removeObject(forKey: key(date))
+        UserDefaults.standard.removeObject(forKey: "toolbox.gym.kcal.\(date)")   // TBSessionKcal's
         TBWorkoutActivity.post()
     }
 
     static func finish(_ date: String) {
         guard var s = read(date) else { return }
-        s.end = Date().timeIntervalSince1970
+        let now = Date().timeIntervalSince1970
+        if let p = s.pausedAt { s.pauses = (s.pauses ?? []) + [[p, now]]; s.pausedAt = nil }
+        s.end = now
         write(date, s)
+    }
+
+    /// Stops the clock. A paused session still ends itself `idle` after the pause, at the pause.
+    static func pause(_ date: String, now: Date = Date()) {
+        guard running(date, now: now), var s = read(date), s.pausedAt == nil else { return }
+        let t = now.timeIntervalSince1970
+        s.pausedAt = t
+        s.last = t
+        write(date, s)
+    }
+
+    /// Starts the clock again after a pause. Returns how long it was paused (nil if it wasn't).
+    @discardableResult
+    static func resume(_ date: String, now: Date = Date()) -> TimeInterval? {
+        guard var s = read(date), s.end == nil, let p = s.pausedAt else { return nil }
+        let t = now.timeIntervalSince1970
+        s.pauses = (s.pauses ?? []) + [[p, t]]
+        s.pausedAt = nil
+        s.last = t
+        write(date, s)
+        return t - p
+    }
+
+    /// True while the day's session is running and paused.
+    static func paused(_ date: String, now: Date = Date()) -> Bool {
+        running(date, now: now) && read(date)?.pausedAt != nil
+    }
+
+    /// When the current pause began, while paused.
+    static func pausedSince(_ date: String, now: Date = Date()) -> Date? {
+        guard paused(date, now: now), let p = read(date)?.pausedAt else { return nil }
+        return Date(timeIntervalSince1970: p)
+    }
+
+    /// The day's pauses, the one still going included (up to `now`), oldest first.
+    static func pauses(_ date: String, now: Date = Date()) -> [ClosedRange<Date>] {
+        guard let s = read(date) else { return [] }
+        var list: [ClosedRange<Double>] = (s.pauses ?? []).compactMap { p -> ClosedRange<Double>? in
+            p.count == 2 && p[1] >= p[0] ? p[0]...p[1] : nil
+        }
+        if let p = s.pausedAt, s.end == nil {
+            let to = running(date, now: now) ? now.timeIntervalSince1970 : p
+            list.append(p...max(p, to))
+        }
+        return list.map { Date(timeIntervalSince1970: $0.lowerBound)...Date(timeIntervalSince1970: $0.upperBound) }
+    }
+
+    /// Total time paused, so far.
+    static func pausedTotal(_ date: String, now: Date = Date()) -> TimeInterval {
+        pauses(date, now: now).reduce(0) { $0 + $1.upperBound.timeIntervalSince($1.lowerBound) }
+    }
+
+    /// Where a clock counting up from it shows `elapsed`: the start moved on by the time paused.
+    static func clockStart(_ date: String, now: Date = Date()) -> Date? {
+        elapsed(date, now: now).map { now.addingTimeInterval(-$0) }
     }
 
     static func running(_ date: String, now: Date = Date()) -> Bool {
@@ -906,8 +1005,8 @@ enum TBSessionTimer {
     static func elapsed(_ date: String, now: Date = Date()) -> TimeInterval? {
         guard let s = read(date) else { return nil }
         let t = now.timeIntervalSince1970
-        if let end = s.end { return end - s.start }
-        return t - s.last < idle ? t - s.start : s.last - s.start
+        let stop = s.end ?? (t - s.last < idle ? t : s.last)
+        return max(0, stop - s.start - pausedTotal(date, now: now))
     }
 
     /// "42:10", or "1:02:10" past an hour.
