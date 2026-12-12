@@ -18,11 +18,12 @@ struct CoachView: View {
     /// in the notes field, so it appears alongside other journal entries in Insights.
     @EnvironmentObject var repo: Repository
 
-    /// Draft text in the composer (the question being typed).
-    /// K15: the composer draft is persisted to UserDefaults so it survives an app relaunch.
-    /// Restored on first appear, saved on every change. Keyed identically to the Android twin.
-    private static let draftKey = "coach.composerDraft"
-    @State private var draft: String = UserDefaults.standard.string(forKey: "coach.composerDraft") ?? ""
+    /// Draft text in the composer (the question being typed). Held in a plain `@State` reference that
+    /// this view does NOT observe: only `CoachComposerBar` (and the token estimate) watch it, so a
+    /// keystroke redraws the composer alone instead of the whole screen (transcript Markdown, action
+    /// cards and the data-derived suggestions were all being rebuilt per key). Persistence (K15) lives
+    /// in `CoachComposerDraft`.
+    @State private var composerDraft = CoachComposerDraft()
     /// Pending key text in the setup card (never persisted here, handed to `setKey`).
     @State private var keyDraft: String = ""
     /// The replacement key, typed into the editor a rejection or Update key opens. Separate from
@@ -48,12 +49,6 @@ struct CoachView: View {
     /// #2243: the coach settings, presented as a sheet. See `CoachSettingsView` for why a sheet
     /// rather than a push.
     @State private var showSettings = false
-
-    // K4: on-device voice input for the composer (iOS only). macOS gets a no-op stub via
-    // `#if os(iOS)` guards — the shared file keeps compiling for both targets.
-    #if os(iOS)
-    @StateObject private var voiceInput = CoachVoiceInput()
-    #endif
 
     /// Sentinel tag for the "Custom…" entry in the model Picker.
     private let customModelTag = "__custom__"
@@ -194,10 +189,7 @@ struct CoachView: View {
                 }
                 composer
                 // K12: show a rough token estimate when the draft is non-empty.
-                if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   let tokens = coach.estimatedTokens(forDraft: draft) {
-                    tokenEstimateBar(tokens)
-                }
+                CoachTokenEstimate(draft: composerDraft)
                 #if os(macOS)
                 privacyFootnote
                 #endif
@@ -294,10 +286,6 @@ struct CoachView: View {
             coach.pendingPrompt = nil
             guard coach.isConfigured else { return }
             await coach.send(prompt)
-        }
-        // K15: persist the composer draft so it survives an app relaunch.
-        .onChangeCompat(of: draft) { newValue in
-            UserDefaults.standard.set(newValue, forKey: Self.draftKey)
         }
         // K14: haptic feedback when a reply arrives (sending goes true → false).
         .onChangeCompat(of: coach.sending) { isSending in
@@ -946,34 +934,125 @@ struct CoachView: View {
         }
     }
 
-    /// K12: A subtle token estimate shown below the composer when the draft is non-empty.
-    /// Uses the ~4 chars/token heuristic — an estimate only, not an exact tokenizer count.
-    private func tokenEstimateBar(_ tokens: Int) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "speedometer")
-                .font(.system(size: 10))
+    /// The input bar. Its own view so typing redraws only it; see `composerDraft`.
+    private var composer: some View {
+        CoachComposerBar(draft: composerDraft, isFocused: $composerFocused, onSend: send)
+    }
+
+    private var privacyFootnote: some View {
+        Label {
+            Text(coach.provider == .custom
+                 ? "Coach talks only to the server URL you set. Point it at a local model (Ollama, LM Studio, llama.cpp) to keep everything on your own machine. Nothing is sent until you ask."
+                 : "This is the only feature that leaves \(Platform.deviceNounPhrase). It sends a summary of your metrics to \(coach.provider.displayName) using your own key. Nothing is sent until you ask.")
+                .font(StrandFont.footnote)
                 .foregroundStyle(StrandPalette.textTertiary)
-            Text("~\(tokens) tokens")
-                .font(StrandFont.captionNumber)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "lock.shield")
                 .foregroundStyle(StrandPalette.textTertiary)
-            if tokens > 8000 {
-                Text("· may exceed small context windows")
-                    .font(StrandFont.captionNumber)
-                    .foregroundStyle(StrandPalette.textTertiary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Actions
+
+    private func saveKey() {
+        let trimmed = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        coach.setKey(trimmed)
+        keyDraft = ""
+    }
+
+    /// Commit the Custom (local) provider: save an optional key, then connect on the entered URL.
+    private func connectCustom() {
+        let trimmed = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            coach.setKey(trimmed)
+            keyDraft = ""
+        }
+        coach.connectCustom()
+    }
+
+    private func send(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !coach.sending else { return }
+        composerDraft.text = ""
+        composerFocused = false
+        Task { await coach.send(trimmed) }
+    }
+
+    /// K14: Trigger a subtle haptic when the Coach reply arrives. On iOS, a light impact feedback.
+    /// macOS doesn't have an equivalent simple API, so it's a no-op there.
+    private func triggerReplyHaptic() {
+        #if os(iOS)
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+        #endif
+    }
+
+    /// K8: Save a coach reply to the journal as a note, so it appears alongside other journal
+    /// entries in Insights and can be reviewed later. Uses the existing journal API with a
+    /// fixed question ("Coach advice") and the reply text in the notes field.
+    private func saveAdvice(_ text: String) {
+        let day = Repository.localDayKey(Date())
+        Task {
+            await repo.saveJournalAnswer(
+                day: day,
+                question: "Coach advice",
+                answeredYes: true,
+                notes: text
+            )
+        }
+    }
+
+    private func scrollToEnd(_ proxy: ScrollViewProxy) {
+        withAnimation(StrandMotion.fade) {
+            if coach.sending {
+                proxy.scrollTo("typing", anchor: .bottom)
+            } else if let last = coach.messages.last {
+                proxy.scrollTo(last.id, anchor: .bottom)
             }
         }
-        .padding(.top, 2)
     }
+}
+
+/// The composer's text. A reference, so `CoachView` can clear it after a send without observing it;
+/// only the views that draw it subscribe. K15: persisted to UserDefaults so it survives an app
+/// relaunch, keyed identically to the Android twin.
+final class CoachComposerDraft: ObservableObject {
+    static let key = "coach.composerDraft"
+    @Published var text: String = UserDefaults.standard.string(forKey: CoachComposerDraft.key) ?? "" {
+        didSet { if text != oldValue { UserDefaults.standard.set(text, forKey: CoachComposerDraft.key) } }
+    }
+}
+
+/// Coach's input row: the field, voice input and Send. Split out of `CoachView` so a keystroke (or a
+/// voice partial) redraws this row only, not the transcript and suggestions above it.
+private struct CoachComposerBar: View {
+    @EnvironmentObject var coach: AICoachEngine
+    @ObservedObject var draft: CoachComposerDraft
+    #if os(iOS)
+    @Binding var isFocused: Bool
+    #else
+    var isFocused: FocusState<Bool>.Binding
+    #endif
+    let onSend: (String) -> Void
+
+    // K4: on-device voice input for the composer (iOS only). macOS gets a no-op stub via
+    // `#if os(iOS)` guards — the shared file keeps compiling for both targets.
+    #if os(iOS)
+    @StateObject private var voiceInput = CoachVoiceInput()
+    #endif
 
     /// The input bar, a frosted overlay surface holding the field + Send, so the composer reads as a
     /// distinct docked surface above the canvas rather than two floating controls.
-    private var composer: some View {
+    var body: some View {
         HStack(alignment: composerRowAlignment, spacing: 10) {
             #if os(iOS)
-            if composerFocused {
+            if isFocused {
                 // iPhone (fork): while typing, a button right by the field puts the keyboard away.
                 Button {
-                    composerFocused = false
+                    isFocused = false
                 } label: {
                     Image(systemName: "keyboard.chevron.compact.down")
                         .font(.system(size: 16, weight: .semibold))
@@ -996,7 +1075,7 @@ struct CoachView: View {
             // composer row (not the full 48pt control height), so it routes through the same
             // token fill/label colours as the button system without overpowering the field.
             Button {
-                send(draft)
+                onSend(draft.text)
             } label: {
                 Group {
                     if coach.sending {
@@ -1012,7 +1091,7 @@ struct CoachView: View {
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(coach.sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(coach.sending || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("Send")
         }
         .padding(8)
@@ -1029,9 +1108,9 @@ struct CoachView: View {
     /// sometimes drew its text invisibly, leaving only the cursor. Return starts a new line; the arrow
     /// sends.
     private var composerField: some View {
-        CoachComposerTextView(text: $draft, focused: $composerFocused)
+        CoachComposerTextView(text: $draft.text, focused: $isFocused)
             .overlay(alignment: .topLeading) {
-                if draft.isEmpty {
+                if draft.text.isEmpty {
                     Text("Message Coach")
                         .font(StrandFont.body)
                         .foregroundStyle(StrandPalette.textTertiary)
@@ -1043,25 +1122,25 @@ struct CoachView: View {
             .frame(maxWidth: .infinity, minHeight: 38)
             .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
+                .strokeBorder(isFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
             .accessibilityLabel("Question")
     }
     #else
     private var composerRowAlignment: VerticalAlignment { .bottom }
 
     private var composerField: some View {
-        TextField("Ask Coach about your data…", text: $draft, axis: .vertical)
+        TextField("Ask Coach about your data…", text: $draft.text, axis: .vertical)
             .textFieldStyle(.plain)
             .font(StrandFont.body)
             .foregroundStyle(StrandPalette.textPrimary)
             .lineLimit(1...5)
-            .focused($composerFocused)
+            .focused(isFocused)
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
-            .onSubmit { send(draft) }
+                .strokeBorder(isFocused.wrappedValue ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
+            .onSubmit { onSend(draft.text) }
             .accessibilityLabel("Question")
     }
     #endif
@@ -1119,7 +1198,7 @@ struct CoachView: View {
                 let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     // Append to the draft (not replace) so a user can speak into existing text.
-                    draft = draft.isEmpty ? trimmed : "\(draft) \(trimmed)"
+                    draft.text = draft.text.isEmpty ? trimmed : "\(draft.text) \(trimmed)"
                 }
             }
         } else {
@@ -1129,93 +1208,50 @@ struct CoachView: View {
                 voiceInput.requestAuthorization { state in
                     if state == .authorized {
                         voiceInput.startTranscribing { partial in
-                            draft = partial
+                            draft.text = partial
                         }
                     }
                 }
             } else {
                 voiceInput.startTranscribing { partial in
-                    draft = partial
+                    draft.text = partial
                 }
             }
         }
     }
     #endif
+}
 
-    private var privacyFootnote: some View {
-        Label {
-            Text(coach.provider == .custom
-                 ? "Coach talks only to the server URL you set. Point it at a local model (Ollama, LM Studio, llama.cpp) to keep everything on your own machine. Nothing is sent until you ask."
-                 : "This is the only feature that leaves \(Platform.deviceNounPhrase). It sends a summary of your metrics to \(coach.provider.displayName) using your own key. Nothing is sent until you ask.")
-                .font(StrandFont.footnote)
+/// K12: the token estimate under the composer, shown when the draft is non-empty. Its own view for the
+/// same reason as `CoachComposerBar`.
+private struct CoachTokenEstimate: View {
+    @EnvironmentObject var coach: AICoachEngine
+    @ObservedObject var draft: CoachComposerDraft
+
+    var body: some View {
+        if !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let tokens = coach.estimatedTokens(forDraft: draft.text) {
+            tokenEstimateBar(tokens)
+        }
+    }
+
+    /// K12: A subtle token estimate shown below the composer when the draft is non-empty.
+    /// Uses the ~4 chars/token heuristic — an estimate only, not an exact tokenizer count.
+    private func tokenEstimateBar(_ tokens: Int) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "speedometer")
+                .font(.system(size: 10))
                 .foregroundStyle(StrandPalette.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: "lock.shield")
+            Text("~\(tokens) tokens")
+                .font(StrandFont.captionNumber)
                 .foregroundStyle(StrandPalette.textTertiary)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: - Actions
-
-    private func saveKey() {
-        let trimmed = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        coach.setKey(trimmed)
-        keyDraft = ""
-    }
-
-    /// Commit the Custom (local) provider: save an optional key, then connect on the entered URL.
-    private func connectCustom() {
-        let trimmed = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            coach.setKey(trimmed)
-            keyDraft = ""
-        }
-        coach.connectCustom()
-    }
-
-    private func send(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !coach.sending else { return }
-        draft = ""
-        composerFocused = false
-        Task { await coach.send(trimmed) }
-    }
-
-    /// K14: Trigger a subtle haptic when the Coach reply arrives. On iOS, a light impact feedback.
-    /// macOS doesn't have an equivalent simple API, so it's a no-op there.
-    private func triggerReplyHaptic() {
-        #if os(iOS)
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
-        #endif
-    }
-
-    /// K8: Save a coach reply to the journal as a note, so it appears alongside other journal
-    /// entries in Insights and can be reviewed later. Uses the existing journal API with a
-    /// fixed question ("Coach advice") and the reply text in the notes field.
-    private func saveAdvice(_ text: String) {
-        let day = Repository.localDayKey(Date())
-        Task {
-            await repo.saveJournalAnswer(
-                day: day,
-                question: "Coach advice",
-                answeredYes: true,
-                notes: text
-            )
-        }
-    }
-
-    private func scrollToEnd(_ proxy: ScrollViewProxy) {
-        withAnimation(StrandMotion.fade) {
-            if coach.sending {
-                proxy.scrollTo("typing", anchor: .bottom)
-            } else if let last = coach.messages.last {
-                proxy.scrollTo(last.id, anchor: .bottom)
+            if tokens > 8000 {
+                Text("· may exceed small context windows")
+                    .font(StrandFont.captionNumber)
+                    .foregroundStyle(StrandPalette.textTertiary)
             }
         }
+        .padding(.top, 2)
     }
 }
 
