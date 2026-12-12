@@ -34,9 +34,6 @@ struct TBWorkoutsHomeView: View {
     }
 
     private var todayKey: String { TBGymStore.key(Date()) }
-    /// Today for day types: NOOP's day (rolls at 04:00), the one Calories reads, so "Rest today" after
-    /// midnight marks the same day the food is on. The gym log itself stays on the calendar date.
-    private var dayTypeKey: String { TBDay.todayKey() }
 
     var body: some View {
         Group {
@@ -127,7 +124,7 @@ struct TBWorkoutsHomeView: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    Button("Train anyway") { TBDayTypeStore.shared.assignments[dayTypeKey] = nil }
+                    Button("Train anyway") { TBDayTypeStore.shared.trainAnyway(on: todayKey) }
                         .buttonStyle(TBPillButtonStyle(compact: true))
                 }
             } else if let plan = gym.activePlan, !plan.days.isEmpty {
@@ -160,7 +157,7 @@ struct TBWorkoutsHomeView: View {
                             }
                         } label: { Label("Pick day", systemImage: "list.bullet") }
                         .menuStyle(.button)
-                        Button { TBDayTypeStore.shared.assignments[dayTypeKey] = .rest } label: { Label("Rest today", systemImage: "bed.double") }
+                        Button { TBDayTypeStore.shared.assignments[todayKey] = .rest } label: { Label("Rest today", systemImage: "bed.double") }
                         Button { openDay = Date() } label: { Label("Blank", systemImage: "plus") }
                     }
                     .buttonStyle(TBPillButtonStyle(compact: true))
@@ -186,9 +183,10 @@ struct TBWorkoutsHomeView: View {
         }
     }
 
-    /// Today is marked as a rest day (from the card's "Rest today", or the day type set by hand).
+    /// The day in the card's header is a rest day: set by hand, or picked for you from the usual week,
+    /// the same type the week strip shows for it.
     private var restingToday: Bool {
-        TBDayTypeStore.shared.assignments[dayTypeKey] == .rest
+        TBDayTypeStore.shared.isGymRestDay(todayKey)
     }
 
     /// "Legs & Abs done yesterday": the plan day the next one follows, when it was trained (not skipped).

@@ -257,6 +257,25 @@ final class TBDayTypeStore {
     }
 }
 
+// MARK: - The gym card's day
+
+extension TBDayTypeStore {
+    /// A rest day for the gym card, on the gym log's calendar day `key` (the date in the card's header).
+    /// With day types on, this is the type the week strips show for that day (set by hand, a logged
+    /// session, else the usual week), so the card and the strip cannot disagree. Off: only a hand-set Rest.
+    func isGymRestDay(_ key: String) -> Bool {
+        guard enabled else { return assignments[key] == .rest }
+        return type(on: key, today: TBDay.todayKey()).type == .rest
+    }
+
+    /// "Train anyway" on a rest day: drop a hand-set Rest, and when the usual week still makes the day
+    /// Rest, set it to Training by hand so the card offers the plan's next day.
+    func trainAnyway(on key: String) {
+        if assignments[key] != nil { assignments[key] = nil }
+        if isGymRestDay(key) { assignments[key] = .training }
+    }
+}
+
 // MARK: - A planned day
 
 /// One day's targets from its type.
