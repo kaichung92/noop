@@ -394,6 +394,16 @@ struct TBDayPlanner {
                             protein: protein(type), fatShare: s.fatShare)
     }
 
+    /// "2,330 kcal · 120 g protein": what the day would aim for as `type`, for the type picker. Nil without a
+    /// `burn` to build it on.
+    func targetsLine(_ key: String, as type: TBDayType, burn: Double?) -> String? {
+        guard let p = day(key, as: type) else { return nil }
+        let protein = p.isFast ? "" : " · \(tbFmt0(p.protein)) g protein"
+        if p.isOpen { return "No limit" + protein }
+        guard let kcal = p.isFast ? 0 : burn.flatMap({ p.kcalTarget(burn: $0) }) else { return nil }
+        return "\(tbFmt0(kcal)) kcal" + protein
+    }
+
     // ── The weekly budget ──
 
     /// A day's type as it stands now: set by hand, a logged or planned session, else the usual week.
@@ -570,9 +580,9 @@ struct TBDayTypeBadge: View {
     }
 }
 
-/// The chip at the top of the Food screen: the day's type as its letter and icon (a wand when it was
-/// picked automatically), tap to change it. The menu shows what each type would set for the day.
-struct TBDayTypeChip: View {
+/// What a day-type menu holds: automatic, every type with what it would set for the day, then a range of
+/// days and the settings.
+struct TBDayTypeMenuItems: View {
     let key: String
     let planned: TBPlannedDay
     /// "2,330 kcal · 120 g protein" for a type on this day, or nil when there's no burn to build on.
@@ -582,34 +592,49 @@ struct TBDayTypeChip: View {
     @State private var store = TBDayTypeStore.shared
 
     var body: some View {
-        Menu {
+        Button {
+            store.assignments[key] = nil
+        } label: {
+            // Whether the day was picked for you lives here, not on the chip.
+            Label {
+                Text("Automatic")
+                Text(planned.auto ? "Picked for you: \(planned.type.title)" : "Let the app pick again")
+            } icon: {
+                Image(systemName: planned.auto ? "checkmark" : "arrow.uturn.backward")
+            }
+        }
+        Divider()
+        ForEach(TBDayType.allCases) { t in
             Button {
-                store.assignments[key] = nil
+                store.assignments[key] = t
             } label: {
-                // Whether the day was picked for you lives here, not on the chip.
                 Label {
-                    Text("Automatic")
-                    Text(planned.auto ? "Picked for you: \(planned.type.title)" : "Let the app pick again")
+                    Text(t.title)
+                    if let line = targets(t) { Text(line) }
                 } icon: {
-                    Image(systemName: planned.auto ? "checkmark" : "arrow.uturn.backward")
+                    Image(systemName: !planned.auto && planned.type == t ? "checkmark" : t.icon)
                 }
             }
-            Divider()
-            ForEach(TBDayType.allCases) { t in
-                Button {
-                    store.assignments[key] = t
-                } label: {
-                    Label {
-                        Text(t.title)
-                        if let line = targets(t) { Text(line) }
-                    } icon: {
-                        Image(systemName: !planned.auto && planned.type == t ? "checkmark" : t.icon)
-                    }
-                }
-            }
-            Divider()
-            Button("Set several days…", systemImage: "calendar", action: onRange)
-            Button("Day type settings…", systemImage: "slider.horizontal.3", action: onSettings)
+        }
+        Divider()
+        Button("Set several days…", systemImage: "calendar", action: onRange)
+        Button("Day type settings…", systemImage: "slider.horizontal.3", action: onSettings)
+    }
+}
+
+/// The chip at the top of the Food screen: the day's type as its letter and icon (a wand when it was
+/// picked automatically), tap to change it. The menu shows what each type would set for the day.
+struct TBDayTypeChip: View {
+    let key: String
+    let planned: TBPlannedDay
+    /// "2,330 kcal · 120 g protein" for a type on this day, or nil when there's no burn to build on.
+    var targets: (TBDayType) -> String? = { _ in nil }
+    var onSettings: () -> Void
+    var onRange: () -> Void
+
+    var body: some View {
+        Menu {
+            TBDayTypeMenuItems(key: key, planned: planned, targets: targets, onSettings: onSettings, onRange: onRange)
         } label: {
             HStack(spacing: 7) {
                 TBDayTypeBadge(type: planned.type, size: 22)

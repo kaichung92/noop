@@ -8,12 +8,12 @@ struct TBFoodView: View {
     @ObservedObject var repo: Repository
     @ObservedObject var profile: ProfileStore
     /// Open one of the add sheets on arrival (from a widget button).
-    var initialSheet: Sheet? = nil
+    let initialSheet: Sheet?
     @State private var openedInitial = false
     @State private var bodyStore = TBBodyStore.shared
     /// The base calorie target, read live: it can change on another screen (Coach, the body goal).
     private var deficit: Double { TBEnergyTarget.deficit }
-    /// The day picked with ‹ ›, or nil for NOOP's current day.
+    /// The day picked with ‹ › (or opened from the Toolbox hub), or nil for NOOP's current day.
     @State private var pickedDay: Date?
     @State private var sheet: Sheet?
     @State private var confirmClear = false
@@ -24,6 +24,14 @@ struct TBFoodView: View {
     enum Sheet: Identifiable {
         case addFood, quickAdd, newRecipe, goals, aiEstimate, aiCamera, aiGallery, aiSettings, dayTypes, dayRange
         var id: Int { hashValue }
+    }
+
+    /// `day` nil = NOOP's current day.
+    init(repo: Repository, profile: ProfileStore, day: Date? = nil, initialSheet: Sheet? = nil) {
+        self.repo = repo
+        self.profile = profile
+        self.initialSheet = initialSheet
+        _pickedDay = State(initialValue: day)
     }
 
     /// The day on screen. Defaults to NOOP's Today day, which stays on yesterday until 04:00 or waking.
@@ -349,12 +357,7 @@ struct TBFoodView: View {
             if let planned {
                 HStack {
                     TBDayTypeChip(key: dayKey, planned: planned, targets: { t in
-                        let planner = TBDayPlanner(data: data)
-                        guard let p = planner.day(dayKey, as: t) else { return nil }
-                        let protein = p.isFast ? "" : " · \(tbFmt0(p.protein)) g protein"
-                        if p.isOpen { return "No limit" + protein }
-                        guard let kcal = p.isFast ? 0 : projected.flatMap({ p.kcalTarget(burn: $0) }) else { return nil }
-                        return "\(tbFmt0(kcal)) kcal" + protein
+                        TBDayPlanner(data: data).targetsLine(dayKey, as: t, burn: projected)
                     }, onSettings: { sheet = .dayTypes }, onRange: { sheet = .dayRange })
                     Spacer()
                     if planned.isFast, isShowingToday, let h = TBFasting.hours() {

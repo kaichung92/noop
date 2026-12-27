@@ -2,9 +2,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 import StrandDesign
 
-/// Which Toolbox screen the Toolbox tab pushes: Workouts, Calories, Body, or today's gym log.
+/// Which Toolbox screen the Toolbox tab pushes: Workouts, Calories, Body, or today's gym log; and Calories
+/// or the gym log on another day, by its key.
 enum TBToolboxScreen: Hashable {
     case gym, food, body, gymLog
+    case foodDay(String), gymDay(String)
 }
 
 /// Opens one Toolbox screen with the shared stores in its environment.
@@ -15,16 +17,23 @@ struct TBToolboxScreenHost: View {
         switch screen {
         case .gym:
             TBWorkoutsHomeView().environment(TBGymStore.shared)
-        case .food:
-            if let app = AppModel.shared {
-                TBFoodView(repo: app.repo, profile: app.profile).environment(TBCalorieStore.shared)
-            } else {
-                ProgressView()
-            }
+        case .food: calories(on: nil)
+        case .foodDay(let key): calories(on: TBDay.date(key))
         case .body:
             TBBodyView().environment(TBBodyStore.shared)
         case .gymLog:
             TBGymView(day: Date()).environment(TBGymStore.shared)
+        case .gymDay(let key):
+            TBGymView(day: TBDay.date(key) ?? Date()).environment(TBGymStore.shared)
+        }
+    }
+
+    @ViewBuilder
+    private func calories(on day: Date?) -> some View {
+        if let app = AppModel.shared {
+            TBFoodView(repo: app.repo, profile: app.profile, day: day).environment(TBCalorieStore.shared)
+        } else {
+            ProgressView()
         }
     }
 }

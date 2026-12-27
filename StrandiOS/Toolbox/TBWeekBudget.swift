@@ -1,20 +1,33 @@
 import SwiftUI
 import StrandDesign
 
-/// One day of the week budget: its type, its target (kcal under burn) and, once eaten, how far under it
-/// actually came.
+/// One day of the week budget: its target (kcal under burn) and, once it counts for itself, how far under
+/// its burn it actually came.
 struct TBWeekBudgetDay: Identifiable {
     let key: String
     let date: Date
-    let type: TBDayType?
+    /// The day's type and targets; nil with day types off.
+    let planned: TBPlannedDay?
+    /// NOOP's figures for the day; nil for a day still to come.
+    let energy: TBEnergyDay?
+    /// The burn the target is built on: the day's own (today's: by bedtime), or your usual one for a day
+    /// still to come. 0 when NOOP has no figure.
+    let burn: Double
     /// The day's target as kcal under burn.
     let target: Double
-    /// Kcal under burn actually reached (today: by bedtime); nil for a day still to come or not logged.
+    /// Kcal under burn actually reached. Nil while the day counts at its target (still to come, or today
+    /// until it is eaten to target), and for a past day with nothing to judge it by.
     let actual: Double?
     let isToday: Bool
     let isFuture: Bool
 
     var id: String { key }
+    var type: TBDayType? { planned?.type }
+    /// Counts at its target for now.
+    var isPlanned: Bool { isFuture || (isToday && actual == nil) }
+    /// What the day adds to its week: the kcal under burn it reached, or its target while that is all
+    /// there is. Nil for a past day that is left out.
+    var counted: Double? { actual ?? (isPlanned ? target : nil) }
     /// Logged and at or under its target.
     var onTarget: Bool? { actual.map { $0 >= target - 0.5 } }
 }
@@ -26,14 +39,31 @@ struct TBWeekBudget {
     let days: [TBWeekBudgetDay]
     /// The sum of every counted day's target.
     let aim: Double
-    /// Reached on the days logged so far, today by bedtime.
+    /// Reached on the days that count for themselves so far.
     let done: Double
-    /// The days still to come, at their targets.
+    /// The days still to come, at their targets, with today among them until it is eaten to target.
     let remaining: Double
     var projected: Double { done + remaining }
     var onPace: Bool { projected >= aim - 50 }
     /// Every day of the week is behind us: its figures are final.
     var isFinished: Bool { days.allSatisfy { !$0.isToday && !$0.isFuture } }
+
+    /// Today counts for itself once no more than this many kcal are left to eat.
+    static let nearTarget = 100.0
+
+    /// The kcal under burn a day reached, or nil while it has only its target.
+    ///
+    /// Today's burn runs to bedtime, so a morning with little eaten yet would read as a huge deficit that
+    /// shrinks with every meal. It joins the week once it is eaten to within `nearTarget` of its target.
+    /// A past Fast with no food logged was kept at 0 kcal, so it counts; any other past day without food
+    /// logged doesn't.
+    static func reached(burn: Double, target: Double, eaten: Double?, hasBurn: Bool,
+                        isToday: Bool, isFast: Bool) -> Double? {
+        guard hasBurn else { return nil }
+        guard let eaten, eaten > 0 else { return isFast && !isToday ? burn : nil }
+        if isToday && burn - target - eaten > nearTarget { return nil }
+        return burn - eaten
+    }
 
     /// The week holding `anchor` (a day key), or the current week when nil.
     @MainActor
@@ -45,25 +75,32 @@ struct TBWeekBudget {
         let usual = TBEnergyMath.typical(data.days(15)) ?? 0
         let base = TBEnergyTarget.deficit
         var days: [TBWeekBudgetDay] = []
-        var aim = 0.0, done = 0.0, remaining = 0.0
         for key in keys {
             guard let date = TBDay.date(key) else { continue }
-            let future = key > today
-            let energy = future ? nil : data.energy(on: date)
+            let energy = key > today ? nil : data.energy(on: date)
             let burn = energy.map { data.targetBurn($0, calibration: cal) } ?? usual * cal.factor
             let planned = planner.day(key)
             let target = planned?.displayDeficit(burn: burn) ?? base
-            var actual: Double?
-            if let e = energy, let eaten = e.inKcal, eaten > 0, e.source != .none { actual = burn - eaten }
-            if future {
-                aim += target
-                remaining += target
-            } else if let actual {
-                aim += target
+            let actual = energy.flatMap { e in
+                Self.reached(burn: burn, target: target, eaten: e.inKcal, hasBurn: e.source != .none,
+                             isToday: key == today, isFast: planned?.isFast == true)
+            }
+            days.append(TBWeekBudgetDay(key: key, date: date, planned: planned, energy: energy, burn: burn,
+                                        target: target, actual: actual, isToday: key == today, isFuture: key > today))
+        }
+        self.init(days: days)
+    }
+
+    init(days: [TBWeekBudgetDay]) {
+        var aim = 0.0, done = 0.0, remaining = 0.0
+        for d in days {
+            if d.isPlanned {
+                aim += d.target
+                remaining += d.target
+            } else if let actual = d.actual {
+                aim += d.target
                 done += actual
             }
-            days.append(TBWeekBudgetDay(key: key, date: date, type: planned?.type, target: target, actual: actual,
-                                        isToday: key == today, isFuture: future))
         }
         self.days = days
         self.aim = aim
@@ -77,28 +114,25 @@ struct TBWeekBudget {
 /// and deficit, green on target and orange over.
 struct TBWeekBudgetCard: View {
     let data: TBEnergyData
-    /// A day key in the week to show; nil = the current week.
-    var anchor: String? = nil
     /// Opens a day on the Calories screen.
     var open: (Date) -> Void = { _ in }
 
     var body: some View {
-        let week = TBWeekBudget(data: data, anchor: anchor)
-        let finished = week.isFinished
+        let week = TBWeekBudget(data: data)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(finished ? "WEEK · DEFICIT" : "THIS WEEK · DEFICIT").font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
+                Text("THIS WEEK · DEFICIT").font(.system(size: 10.5, weight: .medium)).tracking(1.1).foregroundColor(.tbMuted)
                 Spacer()
-                Text(status(week))
+                Text(week.onPace ? "on pace" : "behind")
                     .font(.caption.weight(.semibold))
-                    .foregroundColor((finished ? week.done >= week.aim - 0.5 : week.onPace) ? .tbProteinC : .tbLossRed)
+                    .foregroundColor(week.onPace ? .tbProteinC : .tbLossRed)
             }
             HStack(alignment: .firstTextBaseline) {
                 Text(tbSigned(-week.done)).font(.system(size: 24, weight: .bold)).monospacedDigit()
                     .foregroundColor(week.done >= 0 ? .tbText : .tbLossRed)
                 Text("of \(tbSigned(-week.aim))").font(.subheadline).monospacedDigit().foregroundColor(.tbMuted)
                 Spacer()
-                Text(finished ? daysOnTarget(week) : "\(tbSigned(-week.projected)) by Sun")
+                Text("\(tbSigned(-week.projected)) by Sun")
                     .font(.caption).monospacedDigit().foregroundColor(.tbMuted)
             }
             .padding(.top, 4)
@@ -111,18 +145,6 @@ struct TBWeekBudgetCard: View {
             .padding(.top, 12)
         }
         .padding(.vertical, 4)
-    }
-
-    /// "on pace" / "behind" while the week runs; once it's over, whether it reached its aim.
-    private func status(_ week: TBWeekBudget) -> String {
-        guard week.isFinished else { return week.onPace ? "on pace" : "behind" }
-        if week.done >= week.aim - 0.5 { return "reached" }
-        return "\(tbFmt0(week.aim - week.done)) short"
-    }
-
-    private func daysOnTarget(_ week: TBWeekBudget) -> String {
-        let logged = week.days.filter { $0.actual != nil }
-        return "\(logged.filter { $0.onTarget == true }.count) of \(logged.count) days on target"
     }
 
     private func bar(_ week: TBWeekBudget) -> some View {
@@ -169,8 +191,8 @@ struct TBWeekBudgetCard: View {
                 if d.isToday { Circle().strokeBorder(tint, lineWidth: 1.2) }
             }
             .frame(width: 26, height: 26)
-            // Logged days: what they reached; days to come: their target; past days not logged: a dash.
-            Text(d.actual.map { tbSigned(-$0) } ?? (d.isFuture ? tbSigned(-d.target) : "–"))
+            // What the day reached; its target while that is all it has; a dash for a past day not logged.
+            Text(d.counted.map { tbSigned(-$0) } ?? "–")
                 .font(.system(size: 10, weight: .semibold)).monospacedDigit()
                 .foregroundColor(d.actual != nil ? tint : .tbMuted)
                 .lineLimit(1).minimumScaleFactor(0.7)

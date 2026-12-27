@@ -126,8 +126,8 @@ final class TBBodyStore {
     }
 
     /// 7-day average weight and body fat at the latest weigh-in.
-    var currentWeight: Double? { Self.rollingAverage(entries) { $0.weight }.last ?? nil }
-    var currentFat: Double? { Self.rollingAverage(entries.filter { $0.fat != nil }) { $0.fat }.last ?? nil }
+    var currentWeight: Double? { Self.latestAverage(entries) { $0.weight } }
+    var currentFat: Double? { Self.latestAverage(entries.filter { $0.fat != nil }) { $0.fat } }
 
     /// 7-day average weight and body fat at the last weigh-in on or before `date` (the first weigh-in
     /// if there's none before it).
@@ -163,6 +163,16 @@ final class TBBodyStore {
             let window = list.filter { (end - 6...end).contains(dayNumber($0.date)) }.compactMap(value)
             return window.isEmpty ? nil : window.reduce(0, +) / Double(window.count)
         }
+    }
+
+    /// The last value of `rollingAverage`, read from the last week alone: the full one compares every
+    /// weigh-in with every other, and the targets of a week of days ask for this dozens of times. `list` is
+    /// oldest first with one entry a day.
+    static func latestAverage(_ list: [TBBodyEntry], _ value: (TBBodyEntry) -> Double?) -> Double? {
+        guard let last = list.last, value(last) != nil else { return nil }
+        let end = dayNumber(last.date)
+        let window = list.suffix(7).filter { (end - 6...end).contains(dayNumber($0.date)) }.compactMap(value)
+        return window.isEmpty ? nil : window.reduce(0, +) / Double(window.count)
     }
 
     /// 7-day average lean mass at the latest weigh-in with body fat.

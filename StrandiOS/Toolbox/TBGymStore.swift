@@ -659,11 +659,14 @@ final class TBGymStore {
         return (planLastDay, planLastDayKey)
     }
 
-    /// The plan day a workout matches: the one whose exercises it covers most, at least half of them.
+    /// The plan day a workout was: the one whose exercises were done most, at least half of them.
     func planDayIndex(matching logs: [TBExerciseLog]) -> Int? {
-        guard let plan = activePlan else { return nil }
-        let names = Set(logs.filter(\.hasData).map(\.name))
-        guard !names.isEmpty else { return nil }
+        planDayIndex(covering: Set(logs.filter(\.hasData).map(\.name)))
+    }
+
+    /// The plan day most of whose exercises are in `names`, when at least half of them are.
+    func planDayIndex(covering names: Set<String>) -> Int? {
+        guard let plan = activePlan, !names.isEmpty else { return nil }
         var best: (index: Int, share: Double)?
         for (i, d) in plan.days.enumerated() where !d.items.isEmpty {
             let share = Double(d.items.filter { names.contains($0.name) }.count) / Double(d.items.count)
@@ -687,6 +690,20 @@ final class TBGymStore {
     func skipPlanDay() {
         planLastDay = nextPlanDay
         planLastDayKey = Self.key(Date())
+    }
+
+    /// Takes a workout with nothing logged off `day`. When starting it moved the plan on, its plan day is next
+    /// again.
+    func clearWorkout(on day: Date) {
+        let logs = workout(day)
+        if let plan = activePlan, planLastDayKey == Self.key(day), !logs.contains(where: \.hasData),
+           planDayIndex(covering: Set(logs.map(\.name))) == planLastDay,
+           let before = Calendar.current.date(byAdding: .day, value: -1, to: day) {
+            planLastDay = (planLastDay + plan.days.count - 1) % plan.days.count
+            // Dated the day before, so whatever is trained on the day after all moves the plan on by itself.
+            planLastDayKey = Self.key(before)
+        }
+        setWorkout([], on: day)
     }
 
     func startPlan(_ plan: TBWorkoutPlan?) {

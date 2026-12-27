@@ -15,16 +15,6 @@ struct TBWorkoutsHomeView: View {
     @State private var refresh = 0
     /// The day opened under the week strip (its key), nil when none is.
     @State private var weekDay: String?
-    /// The cards to show, in order. The Toolbox hub shows the Today card and the week card on their own.
-    var parts: [Part] = Part.allCases
-    /// Shown inside another screen's scroll view (the Toolbox hub): just the cards, with no scroll view,
-    /// background or title of its own.
-    var embedded = false
-    /// Which week the week card shows: 0 = this week, -1 = last week, and so on.
-    var weekOffset = 0
-
-    /// One card of the Workouts home.
-    enum Part: CaseIterable { case today, week, heatmap, prs }
 
     private static var calendar: Calendar {
         var c = Calendar(identifier: .gregorian)
@@ -36,31 +26,20 @@ struct TBWorkoutsHomeView: View {
     private var todayKey: String { TBGymStore.key(Date()) }
 
     var body: some View {
-        Group {
-            if embedded {
-                cards
-            } else {
-                ScrollView { cards.padding(16) }
-                    .background(Color.tbBg)
-                    .navigationTitle("Workouts")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                todayCard
+                weekCard
+                heatmapCard
+                prCard
             }
+            .padding(16)
         }
+        .background(Color.tbBg)
+        .navigationTitle("Workouts")
         .onAppear { refresh += 1 }
         .navigationDestination(item: $openDay) { d in
             TBGymView(day: d).environment(gym)
-        }
-    }
-
-    private var cards: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(parts, id: \.self) { part in
-                switch part {
-                case .today: todayCard
-                case .week: weekCard
-                case .heatmap: heatmapCard
-                case .prs: prCard
-                }
-            }
         }
     }
 
@@ -80,7 +59,7 @@ struct TBWorkoutsHomeView: View {
                    complete ? .tbProteinC : .tbGold)
             if complete {
                 let lifted = logs.filter(\.hasData).count
-                let volume = logs.reduce(0.0) { $0 + $1.sets.reduce(0) { $0 + $1.weight * Double($1.reps) } }
+                let volume = TBGymStore.volume(logs)
                 let minutes = TBSessionTimer.elapsed(todayKey).map { $0 / 60 }
                 let parts: [String?] = ["\(lifted) exercise\(lifted == 1 ? "" : "s")",
                                         sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil,
@@ -90,7 +69,7 @@ struct TBWorkoutsHomeView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Image(systemName: "checkmark.circle.fill").foregroundColor(.tbProteinC)
-                            Text(workoutTitle(logs)).font(.system(size: 18, weight: .bold)).foregroundColor(.tbText).lineLimit(1)
+                            Text(gym.workoutTitle(logs)).font(.system(size: 18, weight: .bold)).foregroundColor(.tbText).lineLimit(1)
                         }
                         Text("Done · " + parts.compactMap { $0 }.joined(separator: " · "))
                             .font(.caption).monospacedDigit().foregroundColor(.tbMuted)
@@ -102,7 +81,7 @@ struct TBWorkoutsHomeView: View {
             } else if !logs.isEmpty {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(workoutTitle(logs)).font(.system(size: 18, weight: .bold)).foregroundColor(.tbText).lineLimit(1)
+                        Text(gym.workoutTitle(logs)).font(.system(size: 18, weight: .bold)).foregroundColor(.tbText).lineLimit(1)
                         TimelineView(.periodic(from: .now, by: 1)) { ctx in
                             let running = TBSessionTimer.running(todayKey, now: ctx.date)
                             let clock = TBSessionTimer.elapsed(todayKey, now: ctx.date).map(TBSessionTimer.clock)
@@ -200,32 +179,7 @@ struct TBWorkoutsHomeView: View {
         return "\(plan.days[logged.index].name) done \(when) ✓"
     }
 
-    /// The plan day's name when today's workout is one, else the muscles trained.
-    private func workoutTitle(_ logs: [TBExerciseLog]) -> String {
-        if let plan = gym.activePlan, let i = gym.planDayIndex(matching: logs) { return plan.days[i].name }
-        var muscles: [String] = []
-        for l in logs { let m = gym.exercise(l.name).muscle; if !muscles.contains(m) { muscles.append(m) } }
-        return muscles.prefix(3).joined(separator: " · ")
-    }
-
     // MARK: This week
-
-    private struct WeekTotals { var sessions = 0, sets = 0, volume = 0.0, cardio = 0.0, cardioDays = 0 }
-
-    private func totals(_ keys: [String]) -> WeekTotals {
-        var t = WeekTotals()
-        for k in keys {
-            let logs = gym.workouts[k] ?? []
-            guard logs.contains(where: \.hasData) else { continue }
-            t.sessions += 1
-            t.sets += logs.reduce(0) { $0 + $1.sets.count }
-            t.volume += logs.reduce(0.0) { $0 + $1.sets.reduce(0) { $0 + $1.weight * Double($1.reps) } }
-            let c = logs.reduce(0.0) { $0 + $1.cardio.reduce(0) { $0 + $1.minutes } }
-            t.cardio += c
-            if c > 0 { t.cardioDays += 1 }
-        }
-        return t
-    }
 
     private func weekKeys(offset: Int) -> [Date] {
         let cal = Self.calendar
@@ -235,14 +189,14 @@ struct TBWorkoutsHomeView: View {
     }
 
     private var weekCard: some View {
-        let days = weekKeys(offset: weekOffset)
+        let days = weekKeys(offset: 0)
         let keys = days.map(TBGymStore.key)
-        let now = totals(keys)
-        let before = totals(weekKeys(offset: weekOffset - 1).map(TBGymStore.key))
+        let now = gym.totals(keys)
+        let before = gym.totals(weekKeys(offset: -1).map(TBGymStore.key))
         let target = gym.weeklyTarget
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                tbCaps(weekOffset == 0 ? "This week" : "Week · training")
+                tbCaps("This week")
                 Spacer()
                 Menu {
                     Picker("Sessions a week", selection: Binding(get: { gym.weeklyTargetSetting }, set: { gym.weeklyTargetSetting = $0 })) {
@@ -297,29 +251,9 @@ struct TBWorkoutsHomeView: View {
         return logs.contains { !$0.sets.isEmpty } ? .training : .rest
     }
 
-    /// The plan day a workout is (done or only planned), when it matches one.
-    private func planDayName(_ logs: [TBExerciseLog]) -> String? {
-        guard let plan = gym.activePlan else { return nil }
-        let names = Set(logs.map(\.name))
-        var best: (name: String, share: Double)?
-        for d in plan.days where !d.items.isEmpty {
-            let share = Double(d.items.filter { names.contains($0.name) }.count) / Double(d.items.count)
-            if share >= 0.5, share > (best?.share ?? 0) { best = (d.name, share) }
-        }
-        return best?.name
-    }
-
-    /// What a day was or will be, in a word or two: the plan day, else the muscles lifted, else the cardio.
-    private func dayLabel(_ k: String, _ logs: [TBExerciseLog], _ type: TBDayType) -> String {
-        if logs.isEmpty { return type == .training ? "—" : type.title }
-        if let name = planDayName(logs) { return name }
-        let lifts = logs.filter { !gym.exercise($0.name).isCardio }
-        if let first = lifts.first { return gym.exercise(first.name).muscle }
-        if let c = logs.first {
-            let km = c.cardio.compactMap { $0.values[.km] }.reduce(0, +)
-            return km > 0 ? "\(c.name.components(separatedBy: " (").first ?? c.name) \(tbNum(km))km" : c.name
-        }
-        return "—"
+    /// What a day was or will be, in a word or two: its workout, else its type.
+    private func dayLabel(_ logs: [TBExerciseLog], _ type: TBDayType) -> String {
+        gym.shortTitle(logs) ?? (type == .training ? "—" : type.title)
     }
 
     /// One day in the strip: its type letter, filled when trained, a dashed ring when only planned, and a
@@ -351,7 +285,7 @@ struct TBWorkoutsHomeView: View {
                             .padding(-3)
                     }
                 }
-                Text(dayLabel(k, logs, type)).font(.system(size: 9.5, weight: .medium))
+                Text(dayLabel(logs, type)).font(.system(size: 9.5, weight: .medium))
                     .foregroundColor(planned ? type.color : .tbMuted)
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .padding(.horizontal, 1)
@@ -360,7 +294,7 @@ struct TBWorkoutsHomeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(d.formatted(.dateTime.weekday(.wide))), \(type.title), \(dayLabel(k, logs, type))")
+        .accessibilityLabel("\(d.formatted(.dateTime.weekday(.wide))), \(type.title), \(dayLabel(logs, type))")
     }
 
     /// The opened day: what was trained (sets, records) or is planned (targets, last time), with everything
@@ -370,11 +304,11 @@ struct TBWorkoutsHomeView: View {
         let logs = gym.workouts[k] ?? []
         let trained = logs.contains(where: \.hasData)
         let type = stripType(k, logs)
-        let records = prList.filter { $0.date == k }
+        let records = gym.records.filter { $0.date == k }
         let status = trained ? "Done" : logs.isEmpty ? (k > todayKey ? "Nothing planned" : "Nothing logged") : "Planned"
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))) · \(dayLabel(k, logs, type))")
+                Text("\(d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))) · \(dayLabel(logs, type))")
                     .font(.system(size: 15, weight: .semibold)).foregroundColor(.tbText)
                 Text("\(status) · \(type.title) day").font(.caption).foregroundColor(.tbMuted)
             }
@@ -401,7 +335,7 @@ struct TBWorkoutsHomeView: View {
                     if !trained { planMenu(d, key: k, replacing: !logs.isEmpty) }
                     copyMenu(d, key: k)
                     if !logs.isEmpty && !trained {
-                        Button("Remove") { gym.setWorkout([], on: d) }
+                        Button("Remove") { gym.clearWorkout(on: d) }
                             .buttonStyle(TBPillButtonStyle(compact: true))
                     }
                     typeMenu(k, current: type)
@@ -434,7 +368,7 @@ struct TBWorkoutsHomeView: View {
             if let plan = gym.activePlan {
                 ForEach(Array(plan.days.enumerated()), id: \.offset) { i, day in
                     Button(day.name) {
-                        if replacing { gym.setWorkout([], on: d) }
+                        if replacing { gym.clearWorkout(on: d) }
                         // Only today's start moves the plan on; a day planned ahead moves it once trained.
                         gym.startPlanDay(i, on: d, advance: k == todayKey)
                     }
@@ -460,7 +394,7 @@ struct TBWorkoutsHomeView: View {
             Menu {
                 ForEach(sources, id: \.key) { src in
                     let logs = gym.workouts[src.key] ?? []
-                    Button("\(src.date.formatted(.dateTime.weekday(.wide))) · \(dayLabel(src.key, logs, stripType(src.key, logs)))") {
+                    Button("\(src.date.formatted(.dateTime.weekday(.wide))) · \(dayLabel(logs, stripType(src.key, logs)))") {
                         let copied = logs.filter(\.hasData).map { l in
                             TBExerciseLog(name: l.name,
                                           target: l.cardio.isEmpty ? l.sets.count
@@ -500,14 +434,7 @@ struct TBWorkoutsHomeView: View {
     /// Working sets per muscle this week against the usual 10–20 a week for growth (amber under 10).
     @ViewBuilder
     private func muscleSets(_ keys: [String]) -> some View {
-        let counts: [String: Int] = keys.reduce(into: [:]) { acc, k in
-            for l in gym.workouts[k] ?? [] where !l.sets.isEmpty {
-                let m = gym.exercise(l.name).muscle
-                if m != "Cardio" { acc[m, default: 0] += l.sets.count }
-            }
-        }
-        let planned = Set((gym.activePlan?.days ?? []).flatMap(\.items).map { gym.exercise($0.name).muscle })
-        let shown = TBGymStore.muscles.filter { $0 != "Cardio" && (counts[$0] != nil || planned.contains($0)) }
+        let shown = gym.setsPerMuscle(keys)
         if !shown.isEmpty {
             let scale: CGFloat = 30
             VStack(alignment: .leading, spacing: 6) {
@@ -516,8 +443,7 @@ struct TBWorkoutsHomeView: View {
                     Spacer()
                     Text("aim 10–20").font(.caption).foregroundColor(.tbMuted)
                 }
-                ForEach(shown, id: \.self) { m in
-                    let n = counts[m] ?? 0
+                ForEach(shown, id: \.muscle) { m, n in
                     let filled: CGFloat = min(CGFloat(n), scale) / scale
                     HStack(spacing: 8) {
                         Text(m).font(.caption).foregroundColor(.tbText).frame(width: 70, alignment: .leading)
@@ -544,7 +470,7 @@ struct TBWorkoutsHomeView: View {
     @ViewBuilder
     private func weekRecords(_ keys: [String]) -> some View {
         let week = Set(keys)
-        let records = prList.filter { week.contains($0.date) }
+        let records = gym.records.filter { week.contains($0.date) }
         if !records.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Records this week").font(.caption).foregroundColor(.tbMuted)
@@ -636,7 +562,7 @@ struct TBWorkoutsHomeView: View {
         let start = cal.date(byAdding: .day, value: -29, to: Date()).map(TBGymStore.key) ?? todayKey
         let days = gym.workouts.filter { $0.key >= start && $0.key <= todayKey && $0.value.contains(where: \.hasData) }
         let sets = days.values.reduce(0) { $0 + $1.reduce(0) { $0 + $1.sets.count } }
-        let prs = prList.filter { $0.date >= start }.count
+        let prs = gym.records.filter { $0.date >= start }.count
         return VStack(alignment: .leading, spacing: 6) {
             tbCaps("Last 30 days")
             HStack(alignment: .top) {
@@ -661,12 +587,12 @@ struct TBWorkoutsHomeView: View {
         let logs = (gym.workouts[key] ?? []).filter(\.hasData)
         let date = TBGymStore.dayFormat.date(from: key) ?? Date()
         let sets = logs.reduce(0) { $0 + $1.sets.count }
-        let volume = logs.reduce(0.0) { $0 + $1.sets.reduce(0) { $0 + $1.weight * Double($1.reps) } }
+        let volume = TBGymStore.volume(logs)
         let cardio = logs.reduce(0.0) { $0 + $1.cardio.reduce(0) { $0 + $1.minutes } }
-        let prNames = Set(prList.filter { $0.date == key }.map(\.name))
+        let prNames = Set(gym.records.filter { $0.date == key }.map(\.name))
         let minutes = TBSessionTimer.elapsed(key).map { $0 / 60 }
         let hr = TBGymHRStore.shared.sessions[key]
-        let parts: [String?] = [logs.isEmpty ? nil : workoutTitle(logs),
+        let parts: [String?] = [logs.isEmpty ? nil : gym.workoutTitle(logs),
                     logs.isEmpty ? nil : "\(logs.count) exercise\(logs.count == 1 ? "" : "s")",
                     sets > 0 ? "\(sets) sets" : nil, sets > 0 ? TBGymStore.volumeText(volume) : nil,
                     cardio > 0 ? "\(TBGymStore.minutesText(cardio)) cardio" : nil,
@@ -721,31 +647,9 @@ struct TBWorkoutsHomeView: View {
 
     // MARK: PRs
 
-    struct PR: Identifiable {
-        let date: String
-        let name: String
-        let set: TBGymSet
-        var id: String { "\(date)|\(name)" }
-    }
-
-    /// Every session whose best estimated 1-rep max beat all earlier sessions of that exercise, newest first.
-    private var prList: [PR] {
-        var out: [PR] = []
-        for name in gym.trainedExercises where !gym.exercise(name).isCardio {
-            var best = 0.0
-            for s in gym.history(name) {
-                if best > 0, s.bestE1rm > best + 0.01, let top = s.sets.max(by: { $0.e1rm < $1.e1rm }) {
-                    out.append(PR(date: s.date, name: name, set: top))
-                }
-                best = max(best, s.bestE1rm)
-            }
-        }
-        return out.sorted { $0.date > $1.date }
-    }
-
     @ViewBuilder
     private var prCard: some View {
-        let recent = Array(prList.prefix(5))
+        let recent = Array(gym.records.prefix(5))
         if !recent.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 tbCaps("Recent PRs").padding(.bottom, 4)
