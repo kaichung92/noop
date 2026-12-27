@@ -139,56 +139,13 @@ struct TBGymView: View {
             // The workout as a timeline: done exercises one line each, the one you're on opened up, the
             // rest one line each below.
             ForEach(Array(logs.enumerated()), id: \.element.id) { i, l in
-                let node: TBTimelineRail.Node = l.name == current?.name ? .current
-                    : isDone(l) ? (l.hasData ? .done : .skipped) : .upcoming
-                HStack(alignment: .top, spacing: 10) {
-                    TBTimelineRail(node: node, first: i == 0, last: i == logs.count - 1,
-                                   doneAbove: i > 0 && isDone(logs[i - 1]), doneBelow: node == .done || node == .skipped)
-                    Group {
-                        if node == .current { focusCard(l, index: i) }
-                        else if isDone(l) { doneCard(l) }
-                        else { upcomingCard(l, index: i) }
-                    }
-                    .padding(.vertical, node == .current ? 6 : 2)
-                }
-                .tbTimelineRow()
-                .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) {
-                        finished.remove(l.name)
-                        gym.remove(l.name, on: day)
-                    } label: { Label("Remove", systemImage: "trash") }
-                    Button { progressFor = l.name } label: { Label("Progress", systemImage: "chart.line.uptrend.xyaxis") }
-                        .tint(.tbGold)
-                }
+                timelineRow(l, index: i, isCurrent: l.name == current?.name)
             }
             .onMove { gym.move(from: $0, to: $1, on: day) }
 
             if !logs.isEmpty && current == nil { allDoneCard.tbGymRow() }
 
-            VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Button { sheet = .addExercise } label: {
-                        Label("Add exercise", systemImage: "plus").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(TBPillButtonStyle(prominent: true))
-                    Button { sheet = .plans } label: { Label("Plans", systemImage: "list.bullet.clipboard") }
-                        .buttonStyle(TBPillButtonStyle())
-                    Button { sheet = .rest } label: { Image(systemName: "timer") }
-                        .buttonStyle(TBPillButtonStyle())
-                        .accessibilityLabel("Rest timer and buzz")
-                }
-                if !logs.isEmpty {
-                    HStack {
-                        Spacer()
-                        Button {
-                            planName = defaultPlanName
-                            savingPlan = true
-                        } label: { Label("Save as plan", systemImage: "square.and.arrow.down") }
-                            .buttonStyle(TBPillButtonStyle(compact: true))
-                    }
-                }
-            }
-            .tbGymRow()
+            addButtons.tbGymRow()
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -323,6 +280,62 @@ struct TBGymView: View {
     }
 
     // MARK: Cards
+
+    // The timeline's row and the buttons under it are kept out of `body`: with both in it, Xcode 26 gives up
+    // type-checking the screen.
+
+    /// One exercise on the timeline.
+    private func timelineRow(_ l: TBExerciseLog, index i: Int, isCurrent: Bool) -> some View {
+        let done = isDone(l)
+        let node: TBTimelineRail.Node = isCurrent ? .current : done ? (l.hasData ? .done : .skipped) : .upcoming
+        return HStack(alignment: .top, spacing: 10) {
+            TBTimelineRail(node: node, first: i == 0, last: i == logs.count - 1,
+                           doneAbove: i > 0 && isDone(logs[i - 1]), doneBelow: node == .done || node == .skipped)
+            card(l, index: i, isCurrent: isCurrent, done: done).padding(.vertical, isCurrent ? 6 : 2)
+        }
+        .tbTimelineRow()
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                finished.remove(l.name)
+                gym.remove(l.name, on: day)
+            } label: { Label("Remove", systemImage: "trash") }
+            Button { progressFor = l.name } label: { Label("Progress", systemImage: "chart.line.uptrend.xyaxis") }
+                .tint(.tbGold)
+        }
+    }
+
+    private var addButtons: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button { sheet = .addExercise } label: {
+                    Label("Add exercise", systemImage: "plus").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(TBPillButtonStyle(prominent: true))
+                Button { sheet = .plans } label: { Label("Plans", systemImage: "list.bullet.clipboard") }
+                    .buttonStyle(TBPillButtonStyle())
+                Button { sheet = .rest } label: { Image(systemName: "timer") }
+                    .buttonStyle(TBPillButtonStyle())
+                    .accessibilityLabel("Rest timer and buzz")
+            }
+            if !logs.isEmpty {
+                HStack {
+                    Spacer()
+                    Button {
+                        planName = defaultPlanName
+                        savingPlan = true
+                    } label: { Label("Save as plan", systemImage: "square.and.arrow.down") }
+                        .buttonStyle(TBPillButtonStyle(compact: true))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func card(_ l: TBExerciseLog, index i: Int, isCurrent: Bool, done: Bool) -> some View {
+        if isCurrent { focusCard(l, index: i) }
+        else if done { doneCard(l) }
+        else { upcomingCard(l, index: i) }
+    }
 
     private func focusCard(_ l: TBExerciseLog, index i: Int) -> some View {
         let def = gym.exercise(l.name)
