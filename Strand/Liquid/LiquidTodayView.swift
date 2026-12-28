@@ -367,16 +367,32 @@ struct LiquidTodayView: View {
                     ForEach(sectionOrder) { section in
                         switch section {
                         case .hero:
+                            #if os(iOS)
+                            newLookHero
+                            #else
                             heroCard
+                            #endif
                             if chargeLegacyRRGap { ChargeLegacyRRGapNote() }
                         case .liveSession:
                             if liveSessionsBeta { liveSessionStartRow }
                             #if os(iOS)
-                            // Toolbox (fork): Food / Gym / Body shortcuts under the hero, today only.
-                            if selectedDayOffset == 0 { TBTodayShortcuts(surfaceOpacity: cardOpacity) }
+                            // Fork: Calories leads "Your numbers"; it stands here only while those are hidden.
+                            if selectedDayOffset == 0, !sectionOrder.contains(.keyMetrics) {
+                                TBTodayShortcuts(surfaceOpacity: cardOpacity)
+                            }
                             #endif
-                        case .synthesis: synthesisSection
-                        case .keyMetrics: keyMetricsSection
+                        case .synthesis:
+                            #if os(iOS)
+                            adviceCard
+                            #else
+                            synthesisSection
+                            #endif
+                        case .keyMetrics:
+                            #if os(iOS)
+                            yourNumbersSection
+                            #else
+                            keyMetricsSection
+                            #endif
                         case .workouts: lastWorkoutsSection
                         case .heartRate: heartRateSection
                         case .recoveryVitals: recoveryVitalsSection
@@ -403,6 +419,13 @@ struct LiquidTodayView: View {
                     // so it renders nothing by default.
                     AutoWorkoutCard()
                     dataSourcesSection
+                    #if os(iOS)
+                    // Fork: Today's customiser, moved here from the header.
+                    Button { customizationDestination = .today } label: {
+                        LiquidFullWidthNavigationAction("Customize Today")
+                    }
+                    .buttonStyle(LiquidPressStyle())
+                    #endif
                     Color.clear.frame(height: 90) // floating tab-bar clearance
                 }
                 .padding(.horizontal, NoopMetrics.screenHPadding)
@@ -605,6 +628,9 @@ struct LiquidTodayView: View {
                 // which is the push-left behaviour rather than a separate approximation of it.
                 .headerTrailingControlFadeMask(reserving: headerControlsWidth)
                 HStack(spacing: headerClusterSpacing) {
+                    #if os(iOS)
+                    LiquidBatteryButton()
+                    #endif
                     // Profile pic (the one set in Settings) → opens Settings, matching the classic Today.
                     Button { showSettings = true } label: {
                         Color.clear.frame(
@@ -624,6 +650,8 @@ struct LiquidTodayView: View {
                     }
                     .nativeLiquidGlassPhotoFinish()
                     .accessibilityLabel("Profile and settings")
+                    // Fork: on the iPhone only the battery and the picture stay up here.
+                    #if !os(iOS)
                     LiquidAddButton()
                     LiquidBatteryButton()
                     // One entry point for section order/visibility and both nested card editors.
@@ -638,6 +666,7 @@ struct LiquidTodayView: View {
                     }
                     .nativeLiquidGlassHeaderButton()
                     .accessibilityLabel("Customize Today")
+                    #endif
                 }
                 .background(
                     GeometryReader { proxy in
@@ -659,9 +688,11 @@ struct LiquidTodayView: View {
             // #today-layout: the hero + Start-session row moved OUT of the scene into the reorderable
             // section block below. The wordmark's bottom pad (10) + the section VStack's 12 spacing keeps
             // the default hero-under-wordmark gap at the original 22.
+            #if !os(iOS)
             LiquidWordmark()
                 .padding(.top, 30)
                 .padding(.bottom, 10)
+            #endif
         }
     }
 
@@ -699,6 +730,81 @@ struct LiquidTodayView: View {
         .buttonStyle(LiquidPressStyle())
         .accessibilityLabel("Start a live session. Beta. Silent strap coaching against today's Charge.")
     }
+
+    #if os(iOS)
+    // MARK: - New look (fork, iPhone)
+
+    /// The same three scores as `heroCard`, with Charge large in the middle.
+    private var newLookHero: some View {
+        TBTodayHero(
+            charge: TBScore(label: String(localized: "Charge"), value: chargeDisplay.pct,
+                            tint: chargeDisplay.pct.map { StrandPalette.recoveryColor($0) } ?? StrandPalette.chargeColor,
+                            route: .metric(HeroRingMetric.charge), explain: { guideSection = .charge }),
+            effort: TBScore(label: String(localized: "Effort"),
+                            value: effortStrain(displayDay).map { UnitFormatter.effortValue($0, scale: effortScale) },
+                            top: effortScale == .whoop ? 21 : 100, decimals: effortScale == .whoop ? 1 : 0,
+                            tint: StrandPalette.effortColor,
+                            route: .metric(HeroRingMetric.effort), explain: { guideSection = .effort }),
+            rest: TBScore(label: String(localized: "Rest"), value: restScore, tint: StrandPalette.restColor,
+                          route: .metric(HeroRingMetric.rest), explain: { guideSection = .rest }),
+            chargeNote: chargeDisplay.stateLabel, source: heroSourceLabel, animated: dataLoaded)
+    }
+
+    private var adviceHeadline: String {
+        let today = selectedDayOffset == 0
+        switch readiness.level {
+        case .primed: return today ? "Good day to train hard" : "Ready to train hard"
+        case .balanced: return today ? "Good day for a steady session" : "Ready for a steady session"
+        case .strained, .rundown: return today ? "Take it easier today" : "Needed an easier day"
+        case .insufficient: return greeting
+        }
+    }
+
+    /// What `synthesisSection` says, as one card with the workout button under it.
+    private var adviceCard: some View {
+        card {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(adviceHeadline).font(.system(size: 20, weight: .bold)).foregroundStyle(StrandPalette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(chargeDisplay.calibrationDetail ?? synthLine)
+                    .font(.system(size: 15)).foregroundStyle(StrandPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                adviceNotes
+                if selectedDayOffset == 0 { TBTodayStartButton().padding(.top, 4) }
+            }
+        }
+    }
+
+    @ViewBuilder private var adviceNotes: some View {
+        if let why = chargeDisplay.calibrationReason(
+            dayKeys: repo.days.map(\.day), nightlyHrv: repo.days.map(\.avgHrv),
+            today: Repository.logicalDayKey(Date())) {
+            Text(why).font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let note = effortZeroNote {
+            Text(note).font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The Key Metrics the wearer picked, one card each, after the day's Calories.
+    private var yourNumbersSection: some View {
+        let hrv = displayDay?.avgHrv ?? hrvDay?.avgHrv
+        let rhr = (displayDay?.restingHr ?? restingHrDay?.restingHr).map(Double.init)
+        return VStack(spacing: 8) {
+            TBSectionTitle("Your numbers", link: "Edit") { customizationDestination = .keyMetrics }
+            if selectedDayOffset == 0 { TBTodayShortcuts(surfaceOpacity: cardOpacity) }
+            ForEach(enabledKeyMetrics) { metric in
+                ktileFor(metric, hrv: hrv, rhr: rhr)
+            }
+            NavigationLink(value: TabRoute.metricExplorer) {
+                LiquidFullWidthNavigationAction("Show all metrics")
+            }
+            .buttonStyle(LiquidPressStyle())
+        }
+    }
+    #endif
 
     private var heroCard: some View {
         HStack(alignment: .top, spacing: 4) {
@@ -1434,7 +1540,16 @@ struct LiquidTodayView: View {
                   fracOver(stepCount, 10000), key: stepsDetailKey, detailMetric: stepsDetailMetric)
         case .weight:
             let (val, cap) = weightTile(weightKg)
+            #if os(iOS)
+            // Fork: weight lives on the Toolbox's Body screen.
+            Button { TBToolboxRouter.shared.open(.body) } label: {
+                TBNumberCard(String(localized: "Weight"), value: val, values: windowedSpark("weight"),
+                             note: weightKg == nil ? cap : nil, surfaceOpacity: cardOpacity)
+            }
+            .buttonStyle(LiquidPressStyle())
+            #else
             ktile(String(localized: "Weight"), icon: keyMetricIcon(metric), val, "", StrandPalette.metricAmber, nil, key: "weight", caption: cap)
+            #endif
         case .calories:
             // #616: imported-first value (imported ?: activeKcalEst) + route the tap to the matching
             // detail source, so the number, its sparkline and the chart it opens all agree.
@@ -1475,6 +1590,12 @@ struct LiquidTodayView: View {
     private func ktile(_ label: String, icon: String, _ value: String, _ unit: String, _ tint: Color, _ frac: Double?,
                        key: String? = nil, detailMetric: MetricDescriptor? = nil, caption: String? = nil) -> some View {
         let displayValue = Self.tileDisplayValue(value, unit: unit)
+        #if os(iOS)
+        // Fork: a row card on the iPhone. "Calories" there is what's left to eat, so the burn says so.
+        let tile = TBNumberCard(key == "energy_kcal" ? "Calories burned" : label, value: displayValue,
+                                values: key.map { windowedSpark($0) } ?? [], note: caption,
+                                surfaceOpacity: cardOpacity)
+        #else
         let tile = VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
@@ -1527,6 +1648,7 @@ struct LiquidTodayView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(minHeight: keyMetricsDetailed ? 154 : 116, alignment: .topLeading)
         .background(NoopPanelSurface(tint: tint, cornerRadius: 18, surfaceOpacity: cardOpacity))
+        #endif
         // #430 parity: tap -> the metric's trend detail (the same Explore dossier its MetricRow pushes,
         // closure-based NavigationLink per #38). A metric with no catalog entry stays inert.
         return Group {
@@ -1612,7 +1734,15 @@ struct LiquidTodayView: View {
     /// Matches the Android twin, whose `SectionHeader` already takes `trailing: String? = null`.
     private func sectionHead(_ title: String, trailing: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
+            #if os(iOS)
+            // Fork: "Last workouts" in the new look's section type, from the same translated string.
+            let name = NSLocalizedString(title, comment: "")
+            Text(verbatim: name.prefix(1).uppercased() + name.dropFirst().lowercased())
+                .font(.system(size: 20, weight: .bold)).foregroundStyle(StrandPalette.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            #else
             Text(LocalizedStringKey(title)).font(StrandFont.overline).tracking(1.6).foregroundStyle(StrandPalette.textTertiary)
+            #endif
             Spacer()
             if let trailing {
                 Text(LocalizedStringKey(trailing)).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)

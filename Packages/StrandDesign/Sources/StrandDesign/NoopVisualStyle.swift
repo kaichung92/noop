@@ -7,22 +7,38 @@ import SwiftUI
 // bindings, while cards, gauges, typography, and chrome share one maintainable source of truth.
 
 public enum NoopVisualStyle {
+    /// A dark-appearance value, with the iPhone app's own beside it (fork: the warm plum look). This table is
+    /// the only place the plum lives: another colour for the whole iPhone app is a change to these values
+    /// and to the sky's (`liquidSkyKeys`).
+    private static func dark(_ hex: String, iPhone: String) -> String {
+        #if os(iOS)
+        return iPhone
+        #else
+        return hex
+        #endif
+    }
+
     // Neutral, low-chroma surfaces sampled from the supplied dark-mode reference.
-    public static let canvas = Color(light: "#F3F4F6", dark: "#1D1E23")
-    public static let surface = Color(light: "#FFFFFF", dark: "#2A2C34")
-    public static let surfaceTop = Color(light: "#FFFFFF", dark: "#30323B")
-    public static let surfaceBottom = Color(light: "#F4F5F7", dark: "#282A31")
-    public static let inset = Color(light: "#E8E9ED", dark: "#23252C")
+    public static let canvas = Color(light: "#F3F4F6", dark: dark("#1D1E23", iPhone: "#37323C"))
+    public static let surface = Color(light: "#FFFFFF", dark: dark("#2A2C34", iPhone: "#4C4655"))
+    public static let surfaceTop = Color(light: "#FFFFFF", dark: dark("#30323B", iPhone: "#625B6B"))
+    public static let surfaceBottom = Color(light: "#F4F5F7", dark: dark("#282A31", iPhone: "#47414F"))
+    public static let inset = Color(light: "#E8E9ED", dark: dark("#23252C", iPhone: "#36313C"))
 
-    public static let border = Color(light: "#D8DAE0", dark: "#373A44")
-    public static let borderHighlight = Color(light: "#FFFFFF", dark: "#4B4E59")
-    public static let divider = Color(light: "#E4E5E9", dark: "#383A43")
+    public static let border = Color(light: "#D8DAE0", dark: dark("#373A44", iPhone: "#5E5768"))
+    public static let borderHighlight = Color(light: "#FFFFFF", dark: dark("#4B4E59", iPhone: "#7A7283"))
+    public static let divider = Color(light: "#E4E5E9", dark: dark("#383A43", iPhone: "#5C5565"))
 
-    public static let primaryText = Color(light: "#17181C", dark: "#F7F7FA")
-    public static let secondaryText = Color(light: "#555861", dark: "#C3C4CA")
-    public static let tertiaryText = Color(light: "#7D808A", dark: "#7D7F88")
+    public static let primaryText = Color(light: "#17181C", dark: dark("#F7F7FA", iPhone: "#FBF7F4"))
+    public static let secondaryText = Color(light: "#555861", dark: dark("#C3C4CA", iPhone: "#CDC5CE"))
+    public static let tertiaryText = Color(light: "#7D808A", dark: dark("#7D7F88", iPhone: "#ADA4B0"))
 
-    public static let mint = Color(light: "#149A78", dark: "#69DDB8")
+    /// A card's edge on iPhone: the light card keeps its rim, the plum one has none and reads by its fill.
+    public static let cardRim = Color(light: "#FFFFFFA6", dark: "#FFFFFF00")
+    /// The edge of a bar that floats over content, which needs one to stand off it.
+    public static let floatingRim = Color(light: "#FFFFFFE6", dark: "#FFFFFF24")
+
+    public static let mint = Color(light: "#149A78", dark: dark("#69DDB8", iPhone: "#7FE3C2"))
     public static let mintDeep = Color(light: "#0D765C", dark: "#13A982")
     public static let mintGlow = Color(light: "#38C99E", dark: "#54E6BD")
 
@@ -35,7 +51,7 @@ public enum NoopVisualStyle {
     public static let sectionGap: CGFloat = 26
 }
 
-/// Shared card/panel treatment: a solid surface on iOS, gradient and soft elevation elsewhere.
+/// Shared card/panel treatment: a solid surface on iOS (where `tint` is not drawn), gradient and soft elevation elsewhere.
 /// `tint` is intentionally faint so metric identity never turns the whole card into a coloured tile.
 public struct NoopPanelSurface: View {
     public var tint: Color?
@@ -64,10 +80,11 @@ public struct NoopPanelSurface: View {
         // Scrolling stacks contain many panels. Layered translucent gradients and blurred shadows
         // multiply their compositing work, so iOS uses one theme-aware fill and a thin tinted rim.
         // This changes decorative depth only; card geometry and the design-system colors stay the same.
+        // Fork: cards carry no outline; only a raised panel, which floats over content, keeps a faint one.
         shape
             .fill(NoopVisualStyle.surface)
             .overlay(shape.strokeBorder(
-                tint?.opacity(0.14) ?? NoopVisualStyle.borderHighlight.opacity(elevated ? 0.9 : 0.65),
+                elevated ? NoopVisualStyle.floatingRim : NoopVisualStyle.cardRim,
                 lineWidth: 0.8
             ))
             .opacity(surfaceOpacity)

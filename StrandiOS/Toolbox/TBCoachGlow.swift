@@ -2,10 +2,44 @@ import SwiftUI
 import UIKit
 import StrandDesign
 
-/// Toolbox (fork): the Coach button's look when iOS draws Coach as its own circle beside the tab bar: a
-/// dark circle (no rim) with mint light breathing from behind the sparkle. Drawn INTO the bar's own
-/// circle (see `TBCoachGlowInstaller`), so it moves and shrinks with the native bar and the bar still
-/// handles the taps.
+/// Coach's mark: a mint orb with a white sparkle. On the tab bar, at the top of the chat, and large on an
+/// empty one.
+struct TBCoachOrb: View {
+    var size: CGFloat
+    /// Light spilling out around it.
+    var glow: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            if glow > 0 {
+                Circle().fill(StrandPalette.accent.opacity(0.4)).padding(-glow * 0.3).blur(radius: glow)
+            }
+            Circle().fill(StrandPalette.accent)
+            // Darker towards the edge, so it reads as a ball and the sparkle stands out.
+            Circle().fill(RadialGradient(colors: [Color.black.opacity(0.18), Color.black.opacity(0.62)],
+                                         center: UnitPoint(x: 0.5, y: 0.6), startRadius: 0, endRadius: size * 0.6))
+            Image(systemName: "sparkles")
+                .font(.system(size: size * 0.46, weight: .semibold))
+                .foregroundStyle(StrandPalette.onDarkPrimary)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Closes the full-screen Coach, back to the tab it was opened from. Nil where Coach isn't full screen.
+private struct TBCloseCoachKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var tbCloseCoach: (() -> Void)? {
+        get { self[TBCloseCoachKey.self] }
+        set { self[TBCloseCoachKey.self] = newValue }
+    }
+}
+
+/// Toolbox (fork): the Coach button on the tab bar: the orb, with light breathing behind it.
 struct TBCoachGlowButton: View {
     var selected: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -17,16 +51,14 @@ struct TBCoachGlowButton: View {
             // Still while Coach is open, and with Reduce Motion on.
             let steady = selected || reduceMotion
             ZStack {
-                Circle().fill(StrandPalette.surfaceRaised)
+                Circle().fill(StrandPalette.surfaceOverlay)
                 Circle()
                     .fill(StrandPalette.accent)
-                    .frame(width: d * 0.74, height: d * 0.74)
-                    .blur(radius: d * 0.16)
-                    .scaleEffect(steady ? 1 : (breathe ? 1.1 : 0.72))
-                    .opacity(steady ? 0.7 : (breathe ? 0.85 : 0.3))
-                Image(systemName: "sparkles")
-                    .font(.system(size: d * 0.4, weight: .semibold))
-                    .foregroundStyle(selected ? StrandPalette.accent : StrandPalette.textPrimary)
+                    .frame(width: d * 0.8, height: d * 0.8)
+                    .blur(radius: d * 0.12)
+                    .scaleEffect(steady ? 1 : (breathe ? 1.08 : 0.8))
+                    .opacity(steady ? 0.5 : (breathe ? 0.65 : 0.25))
+                TBCoachOrb(size: d * 0.72)
             }
             .frame(width: d, height: d)
             .clipShape(Circle())

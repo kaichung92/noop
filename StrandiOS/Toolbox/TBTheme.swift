@@ -21,6 +21,18 @@ extension Color {
     static var tbSugarC: Color { StrandPalette.liquidHeart }
 }
 
+/// The page behind a Toolbox screen: NOOP's canvas with the same light from the top as the tabs, or the
+/// background picture picked in Settings.
+struct TBPageBackground: View {
+    var body: some View {
+        ZStack(alignment: .top) {
+            StrandPalette.surfaceBase
+            liquidScaffoldSky()
+        }
+        .ignoresSafeArea()
+    }
+}
+
 // ── Number formatting ──
 
 /// "1,240"
