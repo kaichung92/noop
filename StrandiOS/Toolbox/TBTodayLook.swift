@@ -262,8 +262,7 @@ struct TBTodayHero: View {
 }
 
 /// A round vessel that fills to its score, with the number over it. The liquid pours in, then stays level as the
-/// phone leans and sloshes a little when it stops. It holds still with Reduce Motion or Low Power Mode on, and
-/// while Today isn't on screen.
+/// phone leans and sloshes a little when it stops. It holds still with Reduce Motion or Low Power Mode on.
 private struct TBVessel: View {
     let score: TBScore
     let size: CGFloat
@@ -273,7 +272,6 @@ private struct TBVessel: View {
     @ObservedObject private var motion = NoopMotionState.shared
     @State private var level = 0.0
     @State private var liquid = LiquidSim(target: 0)
-    @State private var onScreen = false
 
     private var moves: Bool { animated && !motion.poseStill(reduceMotion) }
 
@@ -311,7 +309,7 @@ private struct TBVessel: View {
     }
 
     private var moving: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             let now = liquidSeconds(timeline.date)
             Canvas { context, size in
                 liquid.step(now: now, tilt: LiquidMotion.shared.lean, target: score.share)
@@ -324,13 +322,9 @@ private struct TBVessel: View {
         }
         .onAppear {
             liquid.restartClock()
-            onScreen = true
             LiquidMotion.shared.acquire()
         }
-        .onDisappear {
-            onScreen = false
-            LiquidMotion.shared.release()
-        }
+        .onDisappear { LiquidMotion.shared.release() }
     }
 
     /// Counts the number up once the day's data is in.
