@@ -18,11 +18,12 @@ struct CoachView: View {
     /// in the notes field, so it appears alongside other journal entries in Insights.
     @EnvironmentObject var repo: Repository
 
-    /// Draft text in the composer (the question being typed).
-    /// K15: the composer draft is persisted to UserDefaults so it survives an app relaunch.
-    /// Restored on first appear, saved on every change. Keyed identically to the Android twin.
-    private static let draftKey = "coach.composerDraft"
-    @State private var draft: String = UserDefaults.standard.string(forKey: "coach.composerDraft") ?? ""
+    /// Draft text in the composer (the question being typed). Held in a plain `@State` reference that
+    /// this view does NOT observe: only `CoachComposerBar` (and the token estimate) watch it, so a
+    /// keystroke redraws the composer alone instead of the whole screen (transcript Markdown, action
+    /// cards and the data-derived suggestions were all being rebuilt per key). Persistence (K15) lives
+    /// in `CoachComposerDraft`.
+    @State private var composerDraft = CoachComposerDraft()
     /// Pending key text in the setup card (never persisted here, handed to `setKey`).
     @State private var keyDraft: String = ""
     /// The replacement key, typed into the editor a rejection or Update key opens. Separate from
@@ -35,7 +36,15 @@ struct CoachView: View {
     @State private var customModel: Bool = false
     /// The id typed in the "Custom…" field.
     @State private var customModelDraft: String = ""
+    #if os(iOS)
+    /// iPhone (fork): the message box is a UIKit text view, which SwiftUI focus can't drive, so focus is
+    /// plain state the text view follows and reports back to.
+    @State private var composerFocused = false
+    /// Set where Coach shows full screen, with no tab bar: closes it.
+    @Environment(\.tbCloseCoach) private var closeCoach
+    #else
     @FocusState private var composerFocused: Bool
+    #endif
 
     /// K2: confirmation gate for the destructive "Clear conversation" toolbar action.
     @State private var showClearConfirm = false
@@ -43,23 +52,134 @@ struct CoachView: View {
     /// rather than a push.
     @State private var showSettings = false
 
-    // K4: on-device voice input for the composer (iOS only). macOS gets a no-op stub via
-    // `#if os(iOS)` guards — the shared file keeps compiling for both targets.
-    #if os(iOS)
-    @StateObject private var voiceInput = CoachVoiceInput()
-    #endif
-
     /// Sentinel tag for the "Custom…" entry in the model Picker.
     private let customModelTag = "__custom__"
 
     /// Contextual suggestion chips, derived from today's bands by `AICoachEngine.suggestions`
     /// (→ `CoachSuggestions`). Falls back to a stable generic set when there is no data. Recomputed
     /// on each body evaluation so a fresh sync immediately updates the chips.
-    private var suggestions: [String] { coach.suggestions }
+    private var suggestions: [String] {
+        var out = CoachContextExtras.suggestions() + coach.suggestions
+        var seen = Set<String>()
+        out = out.filter { seen.insert($0).inserted }
+        return out
+    }
 
-    var body: some View {
+    /// Follow-ups after a reply. Fork: the questions the reply itself suggests come first. On iOS the
+    /// rest of the row is the same data-driven questions shown before a conversation, in place of the
+    /// fixed list; macOS, whose replies carry no suggestions, keeps the fixed list.
+    private var followUps: [String] {
+        var own: [String] = []
+        if let last = coach.messages.last, last.role == .assistant {
+            own = Array(CoachActionText.split(last.text).followUps.prefix(4))
+        }
+        #if os(iOS)
+        let rest = suggestions
+        #else
+        let rest = AICoachEngine.followUpSuggestions + CoachContextExtras.followUps()
+        #endif
+        var seen = Set<String>()
+        return (own + rest).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    #if os(iOS)
+    /// iPhone (fork): no subtitle, so the conversation gets the room.
+    private static let subtitleText: LocalizedStringKey? = nil
+    #else
+    private static let subtitleText: LocalizedStringKey? =
+        "Ask about your charge, effort, rest and workouts, grounded in your own numbers."
+    #endif
+
+    /// iPhone (fork): once connected, Coach is a fixed chat screen like a messaging app. The page itself
+    /// does not scroll; only the conversation does, and the suggestions and the composer stay pinned at
+    /// the bottom, riding up with the keyboard. Setup, and macOS, keep the scrolling scaffold.
+    @ViewBuilder
+    private var screen: some View {
+        #if os(iOS)
+        if coach.isConfigured {
+            chatScreen
+        } else {
+            scaffold
+        }
+        #else
+        scaffold
+        #endif
+    }
+
+    #if os(iOS)
+    private var chatScreen: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            chatHeader
+            transcript
+                .frame(maxHeight: .infinity)
+            if let error = coach.errorText, !error.isEmpty {
+                errorBanner(error)
+            }
+            if coach.keyRejected || showKeyEditor { keyRepairPanel }
+            if showFollowUpChips {
+                followUpChips
+            } else if !emptySuggestionsInCard {
+                suggestionChips
+            }
+            composer
+        }
+        .padding(.horizontal, NoopMetrics.screenHPadding)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .frame(maxWidth: 700)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .top) {
+            ZStack(alignment: .top) {
+                StrandPalette.surfaceBase
+                liquidScaffoldSky()
+            }
+            .ignoresSafeArea()
+        }
+        .onAppear { if closeCoach != nil { TBTabBarVisibility.shared.hide("coach") } }
+        .onDisappear { TBTabBarVisibility.shared.show("coach") }
+    }
+
+    /// Coach's name on the left; everything about the connection behind •••, and the way out, on the right.
+    private var chatHeader: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                TBCoachOrb(size: 30)
+                Text("Coach").font(.system(size: 17, weight: .semibold)).foregroundStyle(StrandPalette.textPrimary)
+            }
+            .padding(.leading, 7)
+            .padding(.trailing, 16)
+            .frame(height: 44)
+            .background(StrandPalette.surfaceOverlay.opacity(0.8), in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            connectionMenu
+            if let closeCoach {
+                Button {
+                    composerFocused = false
+                    closeCoach()
+                } label: {
+                    headerCircle("xmark")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close Coach")
+            }
+        }
+    }
+
+    private func headerCircle(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(StrandPalette.textPrimary)
+            .frame(width: 44, height: 44)
+            .background(StrandPalette.surfaceOverlay.opacity(0.8), in: Circle())
+            .contentShape(Circle())
+    }
+    #endif
+
+    private var scaffold: some View {
         ScreenScaffold(title: "Coach",
-                       subtitle: "Ask about your charge, effort, rest and workouts, grounded in your own numbers.",
+                       subtitle: Self.subtitleText,
                        // Liquid finish: the same full-bleed day-of-sky backdrop Today + the other liquid
                        // tabs carry, so Coach sits in one atmosphere. Static + non-interactive; the frosted
                        // message/setup cards below sit on the opaque canvas and stay legible.
@@ -76,20 +196,23 @@ struct CoachView: View {
                 // otherwise show the initial contextual chips.
                 if showFollowUpChips {
                     followUpChips
-                } else {
+                } else if !emptySuggestionsInCard {
                     suggestionChips
                 }
                 composer
                 // K12: show a rough token estimate when the draft is non-empty.
-                if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   let tokens = coach.estimatedTokens(forDraft: draft) {
-                    tokenEstimateBar(tokens)
-                }
+                CoachTokenEstimate(draft: composerDraft)
+                #if os(macOS)
                 privacyFootnote
+                #endif
             } else {
                 setupCard
             }
         }
+    }
+
+    var body: some View {
+        screen
         // macOS only. On iOS these actions live in `connectionMenu` instead, because this bar is hidden for
         // a primary tab root and VISIBLE in the pillar sheet, so leaving them here would render nothing
         // on the Coach tab and a duplicate of the menu in the sheet. One control per platform, reachable
@@ -175,10 +298,6 @@ struct CoachView: View {
             coach.pendingPrompt = nil
             guard coach.isConfigured else { return }
             await coach.send(prompt)
-        }
-        // K15: persist the composer draft so it survives an app relaunch.
-        .onChangeCompat(of: draft) { newValue in
-            UserDefaults.standard.set(newValue, forKey: Self.draftKey)
         }
         // K14: haptic feedback when a reply arrives (sending goes true → false).
         .onChangeCompat(of: coach.sending) { isSending in
@@ -446,6 +565,11 @@ struct CoachView: View {
     private var connectionMenu: some View {
         Menu {
             Button {
+                showSettings = true
+            } label: {
+                Label("Coach settings", systemImage: "slider.horizontal.3")
+            }
+            Button {
                 toggleKeyEditor()
             } label: {
                 Label("Update key", systemImage: "key.fill")
@@ -463,18 +587,53 @@ struct CoachView: View {
                 Label("Disconnect", systemImage: "gearshape")
             }
         } label: {
-            // Same affordance DevicesView uses for its per-device menu, headline size included. The
-            // size is not decoration here: the report this came from was that the option could not be
-            // FOUND, so a control that matches the one the wearer has already learned, at a size worth
-            // aiming at, is doing part of the work.
-            Image(systemName: "ellipsis.circle")
-                .font(StrandFont.headline)
-                .foregroundStyle(StrandPalette.textSecondary)
+            headerCircle("ellipsis")
         }
         .accessibilityLabel("Connection")
     }
     #endif
 
+    #if os(iOS)
+    /// iPhone (fork): the conversation takes every point the chat screen leaves it, straight on the page. A
+    /// short one sits at the bottom by the composer; a long one scrolls.
+    private var transcript: some View {
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Group {
+                        if coach.messages.isEmpty {
+                            emptyTranscript
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 16) {
+                                ForEach(coach.messages) { message in
+                                    bubble(message).id(message.id)
+                                }
+                                if coach.sending {
+                                    typingIndicator.id("typing")
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .bottomLeading)
+                }
+                .scrollIndicators(.hidden)
+                // #697 parity: no sideways rubber-band on a vertical scroll. (#1532 follow-up) The
+                // vertical axis always bounces, so a swipe down closes the keyboard even when the
+                // whole conversation fits.
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .scrollDismissesKeyboard(.interactively)
+                .defaultScrollAnchor(.bottom)
+                .onChangeCompat(of: coach.messages.count) { _ in scrollToEnd(proxy) }
+                .onChangeCompat(of: coach.sending) { _ in scrollToEnd(proxy) }
+                // The keyboard shrinks the space; keep the latest message in view.
+                .onChangeCompat(of: geo.size.height) { _ in scrollToEnd(proxy) }
+            }
+        }
+        // A tap anywhere in the conversation closes the keyboard. Simultaneous, so buttons in it still work.
+        .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
+    }
+    #else
     private var transcript: some View {
         StrandCard(padding: 16) {
             if coach.messages.isEmpty {
@@ -495,14 +654,6 @@ struct CoachView: View {
                         .padding(.vertical, 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    // #697 parity: this screen builds its OWN ScrollView rather than going through
-                    // ScreenScaffold, so it never inherited the scaffold's horizontal-bounce suppression and
-                    // could still rubber-band left-right on a purely vertical scroll. Same modifier, same
-                    // guard. `.basedOnSize` permits horizontal bounce only when content genuinely overflows
-                    // the width, so nothing that is meant to scroll sideways is affected. (#1532 follow-up)
-                    #if os(iOS)
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    #endif
                     .frame(minHeight: 220, maxHeight: 460)
                     .onChangeCompat(of: coach.messages.count) { _ in
                         scrollToEnd(proxy)
@@ -514,8 +665,58 @@ struct CoachView: View {
             }
         }
     }
+    #endif
 
+    /// iPhone (fork): with no conversation yet, the suggestions sit in the card as a list instead of the
+    /// chip row under it.
+    private var emptySuggestionsInCard: Bool {
+        #if os(iOS)
+        return coach.messages.isEmpty
+        #else
+        return false
+        #endif
+    }
+
+    @ViewBuilder
     private var emptyTranscript: some View {
+        #if os(iOS)
+        VStack(spacing: 8) {
+            Spacer(minLength: 0)
+            TBCoachOrb(size: 84, glow: 24).padding(.bottom, 14)
+            Text("What’s on your mind?")
+                .font(.system(size: 26, weight: .bold)).foregroundStyle(StrandPalette.textPrimary)
+            // Only true once the data switch in Coach settings is on.
+            if coach.dataConsent {
+                Text("I can see your food, training, sleep and weight.")
+                    .font(.system(size: 15)).foregroundStyle(StrandPalette.textSecondary)
+            }
+            Spacer(minLength: 24)
+            ForEach(Array(suggestions.prefix(4)), id: \.self) { prompt in
+                Button {
+                    send(prompt)
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(prompt).font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(StrandPalette.textPrimary)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(StrandPalette.textSecondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 54)
+                    .background(NoopPanelSurface(cornerRadius: 22))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(LiquidPressStyle())
+                .disabled(coach.sending)
+                .accessibilityLabel("Suggested prompt: \(prompt)")
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        #else
         VStack(alignment: .leading, spacing: 8) {
             Text("Ask your first question")
                 .font(StrandFont.headline)
@@ -526,6 +727,7 @@ struct CoachView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
+        #endif
     }
 
     @ViewBuilder
@@ -541,7 +743,13 @@ struct CoachView: View {
                     .multilineTextAlignment(.leading)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+                    #if os(iOS)
+                    .background(StrandPalette.accent, in: UnevenRoundedRectangle(
+                        topLeadingRadius: 22, bottomLeadingRadius: 22, bottomTrailingRadius: 6,
+                        topTrailingRadius: 22, style: .continuous))
+                    #else
                     .background(StrandPalette.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    #endif
                     .frame(maxWidth: 520, alignment: .trailing)
             }
             .accessibilityElement(children: .combine)
@@ -551,40 +759,60 @@ struct CoachView: View {
             // verbatim `Text` so typed `*`/`#` never turn into surprise formatting.
             // The reply sits on a frosted Charge-tinted surface, a card, not a flat box.
             // K8: context menu (long-press / right-click) with Copy, Share, and Save actions.
+            // Fork: proposed changes arrive as fenced blocks after the text. They are cut from what is
+            // shown and drawn as cards under the reply, once it has finished arriving.
+            let parts = CoachActionText.split(message.text)
+            let isLatest = message.id == coach.messages.last?.id
+            VStack(alignment: .leading, spacing: 8) {
+            if !parts.text.isEmpty {
             HStack {
-                Markdown(message.text)
+                Markdown(parts.text)
                     .markdownTheme(.strand)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                    // Fork: on the iPhone the answer sits straight on the page, easier to read.
+                    #if !os(iOS)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
                     .frostedCardSurface(tint: StrandPalette.chargeColor, cornerRadius: 16)
+                    #endif
                     .frame(maxWidth: 560, alignment: .leading)
                     // K8: Copy / Share / Save context menu on assistant replies.
                     .contextMenu {
                         Button {
                             #if os(macOS)
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.text, forType: .string)
+                            NSPasteboard.general.setString(parts.text, forType: .string)
                             #else
-                            UIPasteboard.general.string = message.text
+                            UIPasteboard.general.string = parts.text
                             #endif
                         } label: {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
-                        ShareLink(item: message.text) {
+                        ShareLink(item: parts.text) {
                             Label("Share", systemImage: "square.and.arrow.up")
                         }
                         Button {
-                            saveAdvice(message.text)
+                            saveAdvice(parts.text)
                         } label: {
                             Label("Save to Journal", systemImage: "square.and.pencil")
                         }
                     }
+                #if os(iOS)
+                Spacer(minLength: 0)
+                #else
                 Spacer(minLength: 48)
+                #endif
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Coach said: \(message.text)")
+            .accessibilityLabel("Coach said: \(parts.text)")
+            }
+            if let card = CoachContextExtras.actionCard, !parts.blocks.isEmpty, !(isLatest && coach.sending) {
+                ForEach(Array(parts.blocks.enumerated()), id: \.offset) { i, json in
+                    card(CoachActionBlock(json: json, key: "\(message.id.uuidString)-\(i)", isLatest: isLatest))
+                }
+            }
+            }
         }
     }
 
@@ -596,9 +824,11 @@ struct CoachView: View {
                 .foregroundStyle(StrandPalette.textSecondary)
             Spacer(minLength: 0)
         }
+        #if !os(iOS)
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .frostedCardSurface(tint: StrandPalette.chargeColor, cornerRadius: 16)
+        #endif
         .frame(maxWidth: 320, alignment: .leading)
         .accessibilityLabel("Coach is thinking")
     }
@@ -681,13 +911,7 @@ struct CoachView: View {
                     Button {
                         send(prompt)
                     } label: {
-                        Text(prompt)
-                            .font(StrandFont.captionNumber)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(StrandPalette.surfaceInset, in: Capsule(style: .continuous))
-                            .overlay(Capsule(style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
+                        chipLabel(prompt)
                     }
                     // Liquid tap response: the physical settle-inward every tappable liquid
                     // affordance gets, replacing the flat `.plain` press.
@@ -698,6 +922,25 @@ struct CoachView: View {
             }
             .padding(.vertical, 1)
         }
+    }
+
+    private func chipLabel(_ prompt: String) -> some View {
+        #if os(iOS)
+        Text(prompt)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(StrandPalette.textPrimary)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 38)
+            .background(StrandPalette.surfaceOverlay.opacity(0.8), in: Capsule(style: .continuous))
+        #else
+        Text(prompt)
+            .font(StrandFont.captionNumber)
+            .foregroundStyle(StrandPalette.textSecondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(StrandPalette.surfaceInset, in: Capsule(style: .continuous))
+            .overlay(Capsule(style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
+        #endif
     }
 
     /// K7: True when follow-up chips should show instead of the initial contextual chips —
@@ -713,17 +956,11 @@ struct CoachView: View {
     private var followUpChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(AICoachEngine.followUpSuggestions, id: \.self) { prompt in
+                ForEach(followUps, id: \.self) { prompt in
                     Button {
                         send(prompt)
                     } label: {
-                        Text(prompt)
-                            .font(StrandFont.captionNumber)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(StrandPalette.surfaceInset, in: Capsule(style: .continuous))
-                            .overlay(Capsule(style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
+                        chipLabel(prompt)
                     }
                     .buttonStyle(LiquidPressStyle())
                     .disabled(coach.sending)
@@ -734,152 +971,10 @@ struct CoachView: View {
         }
     }
 
-    /// K12: A subtle token estimate shown below the composer when the draft is non-empty.
-    /// Uses the ~4 chars/token heuristic — an estimate only, not an exact tokenizer count.
-    private func tokenEstimateBar(_ tokens: Int) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "speedometer")
-                .font(.system(size: 10))
-                .foregroundStyle(StrandPalette.textTertiary)
-            Text("~\(tokens) tokens")
-                .font(StrandFont.captionNumber)
-                .foregroundStyle(StrandPalette.textTertiary)
-            if tokens > 8000 {
-                Text("· may exceed small context windows")
-                    .font(StrandFont.captionNumber)
-                    .foregroundStyle(StrandPalette.textTertiary)
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    /// The input bar, a frosted overlay surface holding the field + Send, so the composer reads as a
-    /// distinct docked surface above the canvas rather than two floating controls.
+    /// The input bar. Its own view so typing redraws only it; see `composerDraft`.
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Ask Coach about your data…", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(StrandFont.body)
-                .foregroundStyle(StrandPalette.textPrimary)
-                .lineLimit(1...5)
-                .focused($composerFocused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
-                .onSubmit { send(draft) }
-                .accessibilityLabel("Question")
-
-            // K4: on-device voice input (iOS only). macOS compiles this section out entirely.
-            #if os(iOS)
-            micButton
-            #endif
-
-            // Docked icon-only send affordance: a crisp accent-filled square sized to the
-            // composer row (not the full 48pt control height), so it routes through the same
-            // token fill/label colours as the button system without overpowering the field.
-            Button {
-                send(draft)
-            } label: {
-                Group {
-                    if coach.sending {
-                        ProgressView().controlSize(.small).tint(StrandPalette.goldDeepText)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                }
-                .frame(width: 44, height: 38)
-                .foregroundStyle(StrandPalette.goldDeepText)
-                .background(StrandPalette.accent,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(coach.sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityLabel("Send")
-        }
-        .padding(8)
-        .background(NoopPanelSurface(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(StrandPalette.hairline, lineWidth: 1))
+        CoachComposerBar(draft: composerDraft, isFocused: $composerFocused, onSend: send)
     }
-
-    // MARK: - K4: Voice input (iOS only)
-
-    #if os(iOS)
-    /// Mic button: starts/stops on-device speech recognition. Disabled when the locale lacks
-    /// on-device support or permission is denied; tapping when permission is not yet determined
-    /// triggers the system prompt.
-    private var micButton: some View {
-        Button {
-            toggleVoice()
-        } label: {
-            Group {
-                if voiceInput.isRecording {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(StrandPalette.statusCritical)
-                } else {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(canUseVoice ? StrandPalette.textSecondary : StrandPalette.textTertiary)
-                }
-            }
-            .frame(width: 36, height: 38)
-            .background(StrandPalette.surfaceInset,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(StrandPalette.hairline, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .disabled(!micButtonEnabled)
-        .help(voiceInput.statusMessage ?? "Ask out loud")
-        .accessibilityLabel(voiceInput.isRecording ? "Stop voice input" : "Voice input")
-        .accessibilityHint(voiceInput.statusMessage ?? "Transcribes your question on-device")
-        .task {
-            // Pre-check on appear so the button reflects the right state without a tap.
-            if voiceInput.authorization == .notDetermined {
-                voiceInput.requestAuthorization { _ in }
-            }
-        }
-    }
-
-    /// Whether the mic button is tappable: not while sending, and only if voice is either
-    /// already usable or permission hasn't been asked yet (first tap triggers the prompt).
-    private var canUseVoice: Bool { voiceInput.canUseVoice }
-    private var micButtonEnabled: Bool {
-        !coach.sending && (canUseVoice || voiceInput.authorization == .notDetermined)
-    }
-
-    private func toggleVoice() {
-        if voiceInput.isRecording {
-            voiceInput.stopTranscribing { finalText in
-                let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    // Append to the draft (not replace) so a user can speak into existing text.
-                    draft = draft.isEmpty ? trimmed : "\(draft) \(trimmed)"
-                }
-            }
-        } else {
-            // First tap with undetermined permission triggers the system prompt; if granted,
-            // start transcribing immediately on the next tap. If already authorized, start now.
-            if voiceInput.authorization == .notDetermined {
-                voiceInput.requestAuthorization { state in
-                    if state == .authorized {
-                        voiceInput.startTranscribing { partial in
-                            draft = partial
-                        }
-                    }
-                }
-            } else {
-                voiceInput.startTranscribing { partial in
-                    draft = partial
-                }
-            }
-        }
-    }
-    #endif
 
     private var privacyFootnote: some View {
         Label {
@@ -918,7 +1013,7 @@ struct CoachView: View {
     private func send(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !coach.sending else { return }
-        draft = ""
+        composerDraft.text = ""
         composerFocused = false
         Task { await coach.send(trimmed) }
     }
@@ -957,3 +1052,370 @@ struct CoachView: View {
         }
     }
 }
+
+/// The composer's text. A reference, so `CoachView` can clear it after a send without observing it;
+/// only the views that draw it subscribe. K15: persisted to UserDefaults so it survives an app
+/// relaunch, keyed identically to the Android twin.
+final class CoachComposerDraft: ObservableObject {
+    static let key = "coach.composerDraft"
+    @Published var text: String = UserDefaults.standard.string(forKey: CoachComposerDraft.key) ?? "" {
+        didSet { if text != oldValue { UserDefaults.standard.set(text, forKey: CoachComposerDraft.key) } }
+    }
+}
+
+/// Coach's input row: the field, voice input and Send. Split out of `CoachView` so a keystroke (or a
+/// voice partial) redraws this row only, not the transcript and suggestions above it.
+private struct CoachComposerBar: View {
+    @EnvironmentObject var coach: AICoachEngine
+    @ObservedObject var draft: CoachComposerDraft
+    #if os(iOS)
+    @Binding var isFocused: Bool
+    #else
+    var isFocused: FocusState<Bool>.Binding
+    #endif
+    let onSend: (String) -> Void
+
+    // K4: on-device voice input for the composer (iOS only). macOS gets a no-op stub via
+    // `#if os(iOS)` guards — the shared file keeps compiling for both targets.
+    #if os(iOS)
+    @StateObject private var voiceInput = CoachVoiceInput()
+    #endif
+
+    #if os(iOS)
+    /// iPhone (fork): one rounded box: the message on top; the model, voice and Send in a row under it.
+    var body: some View {
+        VStack(spacing: 4) {
+            composerField
+            HStack(spacing: 8) {
+                modelChip
+                Spacer(minLength: 0)
+                if isFocused {
+                    // While typing, a button puts the keyboard away.
+                    Button {
+                        isFocused = false
+                    } label: {
+                        roundIcon("keyboard.chevron.compact.down")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Hide keyboard")
+                }
+                micButton
+                sendButton
+            }
+        }
+        .padding(10)
+        .background(NoopPanelSurface(cornerRadius: 28, elevated: true))
+    }
+
+    /// The model answering, one tap to change. Typing another model's name stays in Coach settings.
+    private var modelChip: some View {
+        Menu {
+            Picker("Model", selection: Binding(get: { coach.model }, set: { coach.model = $0 })) {
+                ForEach(modelChoices, id: \.self) { Text($0).tag($0) }
+            }
+        } label: {
+            Text(coach.model)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(StrandPalette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 14)
+                .frame(height: 38)
+                .frame(maxWidth: 190)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(StrandPalette.surfaceOverlay, in: Capsule())
+        }
+        .disabled(coach.sending)
+        .accessibilityLabel("Model: \(coach.model)")
+    }
+
+    /// The provider's models, with the one in use first when it was typed in by hand.
+    private var modelChoices: [String] {
+        coach.availableModels.contains(coach.model) ? coach.availableModels : [coach.model] + coach.availableModels
+    }
+
+    private func roundIcon(_ name: String, tint: Color = StrandPalette.textPrimary) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 38, height: 38)
+            .background(StrandPalette.surfaceOverlay, in: Circle())
+            .contentShape(Circle())
+    }
+
+    private var sendButton: some View {
+        let ready = !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Button {
+            onSend(draft.text)
+        } label: {
+            Group {
+                if coach.sending {
+                    ProgressView().controlSize(.small).tint(StrandPalette.textSecondary)
+                } else {
+                    Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold))
+                }
+            }
+            .frame(width: 38, height: 38)
+            .foregroundStyle(ready ? StrandPalette.surfaceBase : StrandPalette.textSecondary)
+            .background(ready ? StrandPalette.accent : StrandPalette.surfaceOverlay, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(coach.sending || !ready)
+        .accessibilityLabel("Send")
+    }
+    #else
+    /// The input bar, a frosted overlay surface holding the field + Send, so the composer reads as a
+    /// distinct docked surface above the canvas rather than two floating controls.
+    var body: some View {
+        HStack(alignment: composerRowAlignment, spacing: 10) {
+            composerField
+
+            // Docked icon-only send affordance: a crisp accent-filled square sized to the
+            // composer row (not the full 48pt control height), so it routes through the same
+            // token fill/label colours as the button system without overpowering the field.
+            Button {
+                onSend(draft.text)
+            } label: {
+                Group {
+                    if coach.sending {
+                        ProgressView().controlSize(.small).tint(StrandPalette.goldDeepText)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                }
+                .frame(width: 44, height: 38)
+                .foregroundStyle(StrandPalette.goldDeepText)
+                .background(StrandPalette.accent,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(coach.sending || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("Send")
+        }
+        .padding(8)
+        .background(NoopPanelSurface(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(StrandPalette.hairline, lineWidth: 1))
+    }
+    #endif
+
+    #if os(iOS)
+    /// iPhone (fork): the message box grows from one line to five as you type, then scrolls inside, so
+    /// long text stays readable. A UIKit text view, because SwiftUI's growing field (`axis: .vertical`)
+    /// sometimes drew its text invisibly, leaving only the cursor. Return starts a new line; the arrow
+    /// sends.
+    private var composerField: some View {
+        CoachComposerTextView(text: $draft.text, focused: $isFocused)
+            .overlay(alignment: .topLeading) {
+                if draft.text.isEmpty {
+                    Text("Ask about your data")
+                        .font(StrandFont.body)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .padding(.horizontal, CoachComposerTextView.inset.left)
+                        .padding(.top, CoachComposerTextView.inset.top)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .accessibilityLabel("Question")
+    }
+    #else
+    private var composerRowAlignment: VerticalAlignment { .bottom }
+
+    private var composerField: some View {
+        TextField("Ask Coach about your data…", text: $draft.text, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(StrandFont.body)
+            .foregroundStyle(StrandPalette.textPrimary)
+            .lineLimit(1...5)
+            .focused(isFocused)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(isFocused.wrappedValue ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
+            .onSubmit { onSend(draft.text) }
+            .accessibilityLabel("Question")
+    }
+    #endif
+
+    // MARK: - K4: Voice input (iOS only)
+
+    #if os(iOS)
+    /// Mic button: starts/stops on-device speech recognition. Disabled when the locale lacks
+    /// on-device support or permission is denied; tapping when permission is not yet determined
+    /// triggers the system prompt.
+    private var micButton: some View {
+        Button {
+            toggleVoice()
+        } label: {
+            if voiceInput.isRecording {
+                roundIcon("stop.fill", tint: StrandPalette.statusCritical)
+            } else {
+                roundIcon("mic.fill", tint: canUseVoice ? StrandPalette.textPrimary : StrandPalette.textTertiary)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!micButtonEnabled)
+        .help(voiceInput.statusMessage ?? "Ask out loud")
+        .accessibilityLabel(voiceInput.isRecording ? "Stop voice input" : "Voice input")
+        .accessibilityHint(voiceInput.statusMessage ?? "Transcribes your question on-device")
+        .task {
+            // Pre-check on appear so the button reflects the right state without a tap.
+            if voiceInput.authorization == .notDetermined {
+                voiceInput.requestAuthorization { _ in }
+            }
+        }
+    }
+
+    /// Whether the mic button is tappable: not while sending, and only if voice is either
+    /// already usable or permission hasn't been asked yet (first tap triggers the prompt).
+    private var canUseVoice: Bool { voiceInput.canUseVoice }
+    private var micButtonEnabled: Bool {
+        !coach.sending && (canUseVoice || voiceInput.authorization == .notDetermined)
+    }
+
+    private func toggleVoice() {
+        if voiceInput.isRecording {
+            voiceInput.stopTranscribing { finalText in
+                let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    // Append to the draft (not replace) so a user can speak into existing text.
+                    draft.text = draft.text.isEmpty ? trimmed : "\(draft.text) \(trimmed)"
+                }
+            }
+        } else {
+            // First tap with undetermined permission triggers the system prompt; if granted,
+            // start transcribing immediately on the next tap. If already authorized, start now.
+            if voiceInput.authorization == .notDetermined {
+                voiceInput.requestAuthorization { state in
+                    if state == .authorized {
+                        voiceInput.startTranscribing { partial in
+                            draft.text = partial
+                        }
+                    }
+                }
+            } else {
+                voiceInput.startTranscribing { partial in
+                    draft.text = partial
+                }
+            }
+        }
+    }
+    #endif
+}
+
+/// K12: the token estimate under the composer, shown when the draft is non-empty. Its own view for the
+/// same reason as `CoachComposerBar`.
+private struct CoachTokenEstimate: View {
+    @EnvironmentObject var coach: AICoachEngine
+    @ObservedObject var draft: CoachComposerDraft
+
+    var body: some View {
+        if !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let tokens = coach.estimatedTokens(forDraft: draft.text) {
+            tokenEstimateBar(tokens)
+        }
+    }
+
+    /// K12: A subtle token estimate shown below the composer when the draft is non-empty.
+    /// Uses the ~4 chars/token heuristic — an estimate only, not an exact tokenizer count.
+    private func tokenEstimateBar(_ tokens: Int) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "speedometer")
+                .font(.system(size: 10))
+                .foregroundStyle(StrandPalette.textTertiary)
+            Text("~\(tokens) tokens")
+                .font(StrandFont.captionNumber)
+                .foregroundStyle(StrandPalette.textTertiary)
+            if tokens > 8000 {
+                Text("· may exceed small context windows")
+                    .font(StrandFont.captionNumber)
+                    .foregroundStyle(StrandPalette.textTertiary)
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
+#if os(iOS)
+/// iPhone (fork): Coach's message box. Grows with its text up to five lines, then scrolls inside. Its
+/// text, cursor and font are set on the UIKit view directly, so it can't end up drawing invisible text.
+private struct CoachComposerTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+
+    static let inset = UIEdgeInsets(top: 9, left: 12, bottom: 9, right: 12)
+    static let maxLines: CGFloat = 5
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        view.font = body.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: 0) } ?? body
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = UIColor(StrandPalette.textPrimary)
+        view.tintColor = UIColor(StrandPalette.accent)
+        view.textContainerInset = Self.inset
+        view.textContainer.lineFragmentPadding = 0
+        // Always scrollable: the height is set from the text (below), so up to five lines it never needs
+        // to scroll, and past five it already can. Switching scrolling on and off mid-layout clipped the
+        // last line and lost the cursor.
+        view.isScrollEnabled = true
+        view.alwaysBounceVertical = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if view.text != text {
+            view.text = text
+            // Set from outside (cleared after sending, or a suggestion): show its start.
+            view.setContentOffset(.zero, animated: false)
+        }
+        if focused, !view.isFirstResponder {
+            DispatchQueue.main.async { view.becomeFirstResponder() }
+        } else if !focused, view.isFirstResponder {
+            DispatchQueue.main.async { view.resignFirstResponder() }
+        }
+    }
+
+    /// As tall as the text, up to `maxLines`; past that the view scrolls. Takes whatever width it is
+    /// offered; asked without one (SwiftUI measuring), it answers with its current width so the row
+    /// does not shrink it.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
+        let offered = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let width = offered ?? (view.bounds.width > 0 ? view.bounds.width : 240)
+        let fit = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let lineHeight = view.font?.lineHeight ?? 20
+        let limit = lineHeight * Self.maxLines + Self.inset.top + Self.inset.bottom
+        let minimum = lineHeight + Self.inset.top + Self.inset.bottom
+        return CGSize(width: width, height: min(max(fit, minimum), limit).rounded(.up))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: CoachComposerTextView
+        init(_ parent: CoachComposerTextView) { self.parent = parent }
+
+        func textViewDidChange(_ view: UITextView) {
+            parent.text = view.text
+            // Keep the cursor in sight once the text is taller than the box (after the resize lands).
+            DispatchQueue.main.async { view.scrollRangeToVisible(view.selectedRange) }
+        }
+
+        func textViewDidBeginEditing(_ view: UITextView) {
+            if !parent.focused { parent.focused = true }
+        }
+
+        func textViewDidEndEditing(_ view: UITextView) {
+            if parent.focused { parent.focused = false }
+        }
+    }
+}
+#endif

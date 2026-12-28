@@ -21,6 +21,14 @@ struct RootTabView: View {
     /// daily brief is cancelled, because the brief calls a provider from the BACKGROUND with no UI
     /// attached and would otherwise keep posting AI notifications for a feature the wearer switched off.
     @AppStorage("noop.coachEnabled") private var coachEnabled = true
+    /// Fork: the keyboard is up, so the app's own tab bar steps aside (the system bar hid behind it).
+    @State private var keyboardUp = false
+    /// Fork: the app's own tab bar's measured height (iOS 18+).
+    @State private var tabBarHeight: CGFloat = 72
+    /// The space every tab keeps clear at the bottom for the app's tab bar: none while the bar steps aside.
+    private var tabBarSpace: CGFloat {
+        keyboardUp || TBTabBarVisibility.shared.hidden ? 0 : tabBarHeight
+    }
     @AppStorage("noop.bottomBarAutoHide") private var bottomBarAutoHide = false
 
     /// The live gym session, owned at the app root — see `LiftSessionController`.
@@ -46,6 +54,11 @@ struct RootTabView: View {
     /// Selected tab — bound so tab switches can crossfade (README §Motion: ~240ms opacity swap
     /// between tab roots, calm easing). Defaults to Today.
     @State private var selectedTab: Int = 0
+    /// Fork: the tab Coach was opened from, which its ✕ goes back to.
+    @State private var tabBeforeCoach: Int = 0
+    @State private var foodLinks = TBFoodLinkRouter.shared
+    /// Toolbox (fork): requests to open Calories, Workouts or Body (or today's gym log) on the Toolbox tab.
+    @State private var toolboxRouter = TBToolboxRouter.shared
     /// One `NavigationPath` per tab, indexed by tab tag. Re-tapping the already-active tab pops
     /// that tab's stack to its root (#135) by clearing its path — an animated pop that leaves the
     /// root view alive, so an at-root re-tap keeps scroll position and never re-runs `.task`
@@ -72,6 +85,15 @@ struct RootTabView: View {
     /// The Today tab root, honouring the liquid/classic preference.
     @ViewBuilder private var todayTabRoot: some View {
         if liquidTodayEnabled { LiquidTodayView() } else { TodayView() }
+    }
+
+    /// Toolbox (fork): shows a Toolbox screen on the Toolbox tab (tag 2), with just that screen pushed on
+    /// the hub, so Back returns to the hub wherever the request came from.
+    private func openToolbox(_ screen: TBToolboxScreen) {
+        var path = NavigationPath()
+        path.append(screen)
+        selectedTab = 2
+        tabPaths[2] = path
     }
 
     /// Native tab selection binding. SwiftUI sends taps on the already-selected item through the
@@ -125,10 +147,61 @@ struct RootTabView: View {
         // The platform tab bar is intentionally left fully native. iOS 26 supplies Liquid Glass and
         // its dynamic interaction with scrolling content automatically; older supported releases use
         // the corresponding system material and safe-area behaviour from the same TabView.
+        Group {
+        if #available(iOS 18.0, *) {
+            // Fork: the app draws its own tab bar here (TBTabBar): Today, Trends, Toolbox and More in a glass
+            // capsule, and Coach as a glowing circle beside it. iOS decides on its own whether a separate
+            // tab gets its own circle (iOS 27 puts it back in line), so the system bar is hidden on every
+            // tab and the app's bar takes its place, in the bottom safe area so content clears it. It
+            // steps aside for the keyboard and for screens that ask (the gym log). Tags are unchanged.
+            TabView(selection: nativeTabSelection) {
+                Tab("Today", systemImage: "square.grid.2x2", value: 0) {
+                    tabStack(todayTabRoot, path: $tabPaths[0], scrollSignal: scrollTop[0])
+                        .modifier(TBReservesTabBar(height: tabBarSpace))
+                }
+                Tab("Trends", systemImage: "chart.line.uptrend.xyaxis", value: 1) {
+                    tabStack(TrendsView(), path: $tabPaths[1], scrollSignal: scrollTop[1])
+                        .modifier(TBReservesTabBar(height: tabBarSpace))
+                }
+                // Fork: Toolbox (food, gym and weight) takes Sleep's place and tag; Sleep is under More.
+                Tab("Toolbox", systemImage: "wrench.and.screwdriver", value: 2) {
+                    tabStack(TBToolboxHubView(), path: $tabPaths[2], scrollSignal: scrollTop[2])
+                        .modifier(TBReservesTabBar(height: tabBarSpace))
+                }
+                Tab("More", systemImage: "ellipsis", value: 4) {
+                    moreStack(path: $tabPaths[4], scrollSignal: scrollTop[4])
+                        .modifier(TBReservesTabBar(height: tabBarSpace))
+                }
+                if coachEnabled {
+                    Tab("Coach", systemImage: "sparkles", value: 3) {
+                        tabStack(CoachView(), path: $tabPaths[3], scrollSignal: scrollTop[3])
+                            .modifier(TBReservesTabBar(height: tabBarSpace))
+                            .environment(\.tbCloseCoach) { selectedTab = tabBeforeCoach }
+                    }
+                }
+            }
+            .onChange(of: selectedTab) { old, new in
+                if new == 3 { tabBeforeCoach = old }
+                // Coach takes the bar away while it shows; make sure it is back everywhere else.
+                if old == 3 { TBTabBarVisibility.shared.show("coach") }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !keyboardUp && !TBTabBarVisibility.shared.hidden {
+                    TBTabBar(selected: selectedTab, coachEnabled: coachEnabled,
+                             select: { nativeTabSelection.wrappedValue = $0 })
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tabBarHeight = $0 }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: keyboardUp)
+            .animation(.easeOut(duration: 0.2), value: TBTabBarVisibility.shared.hidden)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
+        } else {
         TabView(selection: nativeTabSelection) {
             tab(todayTabRoot, "Today", "square.grid.2x2", path: $tabPaths[0], scrollSignal: scrollTop[0]).tag(0)
             tab(TrendsView(), "Trends", "chart.line.uptrend.xyaxis", path: $tabPaths[1], scrollSignal: scrollTop[1]).tag(1)
-            tab(SleepView(), "Sleep", "bed.double", path: $tabPaths[2], scrollSignal: scrollTop[2]).tag(2)
+            tab(TBToolboxHubView(), "Toolbox", "wrench.and.screwdriver", path: $tabPaths[2], scrollSignal: scrollTop[2]).tag(2)
             // K3: Coach promoted to a top-level tab (was behind the More list). The sparkles icon
             // matches the More-tab row and the macOS sidebar entry.
             // Conditional on the master switch. The tags stay LITERAL rather than being renumbered when
@@ -139,6 +212,8 @@ struct RootTabView: View {
                 tab(CoachView(), "Coach", "sparkles", path: $tabPaths[3], scrollSignal: scrollTop[3]).tag(3)
             }
             moreTab(path: $tabPaths[4], scrollSignal: scrollTop[4]).tag(4)
+        }
+        }
         }
         .tint(StrandPalette.accent)
         // Switching Coach off while STANDING on it leaves `selectedTab` pointing at a tag no tab claims
@@ -173,8 +248,10 @@ struct RootTabView: View {
             // hierarchy's gestures, disable the added one" — exactly this requirement. `.none` disables
             // the subview hierarchy TOO, which on a pushed screen would take out scrolling, taps and the
             // interactive-pop itself: far worse than the bug being fixed.
-            .simultaneousGesture(tabSwipeGesture,
-                                 including: tabPaths[selectedTab].isEmpty ? .all : .subviews)
+            //
+            // Fork: tab-swipe is off everywhere (always `.subviews`), so a sideways scroll through a
+            // carousel such as Coach's suggestions never switches tab. Tabs change from the tab bar.
+            .simultaneousGesture(tabSwipeGesture, including: .subviews)
         .task {
             await repo.refresh()
             // Backup & Sync: on-launch catch-up (see RootView). Detached + utility priority so a
@@ -199,6 +276,27 @@ struct RootTabView: View {
         // their own nav stack — the same idiom the quick-action + Devices screens use on iPhone.
         .sheet(item: $routedPillar) { dest in
             pillarScreen(dest)
+        }
+        // Toolbox (fork): the Calories widget's buttons, the hub's food buttons and the Toolbox hold menu
+        // open their destination directly (Snap → camera, Add → food search, Gallery → photo library).
+        .modifier(TBFoodLinkPresenter())
+        // Toolbox (fork): a tap on the widget away from its buttons lands on the Toolbox hub, at its root.
+        // `initial`: the tap may have cold-launched NOOP before this shell appeared.
+        .onChange(of: foodLinks.homeRequested, initial: true) { _, requested in
+            guard requested else { return }
+            foodLinks.homeRequested = false
+            selectedTab = 2
+            tabPaths[2] = NavigationPath()
+        }
+        // Toolbox (fork): Calories, Workouts and Body open on the Toolbox tab, from wherever they're asked for.
+        .onChange(of: toolboxRouter.pending) { _, screen in
+            guard let screen else { return }
+            openToolbox(screen)
+            toolboxRouter.pending = nil
+        }
+        // Toolbox (fork): the weigh-in sheet, from the hub's Weight card or the Toolbox hold menu.
+        .sheet(isPresented: $toolboxRouter.weighIn) {
+            TBWeighInView().environment(TBBodyStore.shared)
         }
         // Honour a router request: Devices keeps its dedicated sheet; the v5 pillars route through the
         // shared pillar sheet. Cleared so the same tap can fire again later.
@@ -433,6 +531,12 @@ struct RootTabView: View {
 
     private func tab<V: View>(_ view: V, _ title: LocalizedStringKey, _ icon: String,
                               path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
+        tabStack(view, path: path, scrollSignal: scrollSignal)
+            .tabItem { Label(title, systemImage: icon) }
+    }
+
+    /// One tab's root in its own navigation stack, without the tab item (the `Tab` API supplies it).
+    private func tabStack<V: View>(_ view: V, path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
         // Each primary tab gets its OWN NavigationStack so the in-content NavigationLinks (e.g. the Today
         // dashboard card rows) both navigate AND render opaque. An ORPHANED NavigationLink (no
         // NavigationStack ancestor) renders its whole label in a disabled/translucent state — that was
@@ -450,7 +554,6 @@ struct RootTabView: View {
         // Drive this tab's root scroll-to-top on an at-root re-tap (#198 follow-up); read by ScreenScaffold
         // / LiquidTodayView inside. Only THIS tab's token changes on its reselect, so the others don't scroll.
         .environment(\.scrollToTopSignal, scrollSignal)
-        .tabItem { Label(title, systemImage: icon) }
     }
 
     // The "More" tab is the app's catch-all index. It was a plain SwiftUI `List` with system large-title
@@ -459,10 +562,21 @@ struct RootTabView: View {
     // ScreenScaffold for the title1 "More" + subtitle, a `SectionHeader` overline per group, and the group's
     // rows in a single grouped NoopCard with hairline dividers — the same row idiom Settings/Health use.
     private func moreTab(path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
+        moreStack(path: path, scrollSignal: scrollSignal)
+            .tabItem { Label("More", systemImage: "ellipsis") }
+    }
+
+    /// The More index in its own navigation stack, without the tab item.
+    private func moreStack(path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
         NavigationStack(path: path) {
             ScreenScaffold(title: "More", subtitle: "Everything else, one tap away",
                            onRefresh: { await repo.refresh() },
                            topBackground: liquidScaffoldSky()) {
+                // Fork: Sleep left the tab bar for Toolbox, so it heads the More list, always open.
+                NoopCard(padding: 0) {
+                    VStack(spacing: 0) { MoreRow("Sleep", "bed.double", .sleep) }
+                        .clipShape(RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
+                }
                 moreSection("Insights") {
                     MoreRow("What Moves You", "wand.and.sparkles", .insightsHub)
                     MoreRow("Intelligence", "brain.head.profile", .intelligence)
@@ -534,7 +648,6 @@ struct RootTabView: View {
         }
         // Scroll the More index to the top on an at-root re-tap (#198 follow-up); read by its ScreenScaffold.
         .environment(\.scrollToTopSignal, scrollSignal)
-        .tabItem { Label("More", systemImage: "ellipsis") }
     }
 
     /// One titled, COLLAPSIBLE group in the More index (S2): the app's overline (UPPERCASE) becomes a
@@ -601,6 +714,7 @@ private enum MoreDestination: Hashable {
     case live, workouts, liftLog, health, labBook, stress, breathe, intervals, rhythm
     case fusedRecord, appleHealth, miBand, dataSources, backupSync, shortcutsExport, noopLimitations
     case alarms, automations, testCentre, siriShortcuts, powerSaving, settings
+    case sleep
 
     @ViewBuilder var destination: some View {
         switch self {
@@ -632,6 +746,7 @@ private enum MoreDestination: Hashable {
         case .siriShortcuts:   SiriShortcutsSettingsView()
         case .powerSaving:     PowerSavingView()
         case .settings:        SettingsView()
+        case .sleep:           SleepView()
         }
     }
 }

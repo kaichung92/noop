@@ -23,6 +23,22 @@ private func hx(_ hex: UInt32) -> Color {
 
 /// The ten keyframes mirror the real app's day-cycle scenes (SceneHeroBackground),
 /// as pure gradients rather than painted art.
+#if os(iOS)
+/// iPhone (fork): warm light from the top of the page that settles into the plum canvas by the end of it:
+/// rosy at dawn, warmest by day, dim at night. The last colour is `NoopVisualStyle.canvas`.
+let liquidSkyKeys: [LiquidSkyStop] = [
+    .init(h: 0,    top: hx(0x4B4350), mid: hx(0x3A3540), hor: hx(0x37323C), stars: 1.0, warm: 0),
+    .init(h: 5,    top: hx(0x54474F), mid: hx(0x3C3641), hor: hx(0x37323C), stars: 0.8, warm: 0),
+    .init(h: 6.5,  top: hx(0x6B5450), mid: hx(0x453D47), hor: hx(0x37323C), stars: 0.6, warm: 0),
+    .init(h: 8.5,  top: hx(0x6A5D55), mid: hx(0x453F4A), hor: hx(0x37323C), stars: 0.4, warm: 0),
+    .init(h: 11,   top: hx(0x6A5F58), mid: hx(0x453F4A), hor: hx(0x37323C), stars: 0.35, warm: 0),
+    .init(h: 14,   top: hx(0x6A5F58), mid: hx(0x453F4A), hor: hx(0x37323C), stars: 0.35, warm: 0),
+    .init(h: 17.5, top: hx(0x6B5A50), mid: hx(0x453E49), hor: hx(0x37323C), stars: 0.4, warm: 0),
+    .init(h: 19.5, top: hx(0x65524F), mid: hx(0x413A45), hor: hx(0x37323C), stars: 0.6, warm: 0),
+    .init(h: 22,   top: hx(0x50464F), mid: hx(0x3C3742), hor: hx(0x37323C), stars: 0.9, warm: 0),
+    .init(h: 24,   top: hx(0x4B4350), mid: hx(0x3A3540), hor: hx(0x37323C), stars: 1.0, warm: 0),
+]
+#else
 let liquidSkyKeys: [LiquidSkyStop] = [
     .init(h: 0,    top: hx(0x191A1F), mid: hx(0x1D1E23), hor: hx(0x22242B), stars: 0.20, warm: 0),
     .init(h: 5,    top: hx(0x1A1B20), mid: hx(0x1D1F24), hor: hx(0x23252C), stars: 0.12, warm: 0),
@@ -35,6 +51,7 @@ let liquidSkyKeys: [LiquidSkyStop] = [
     .init(h: 22,   top: hx(0x191A1F), mid: hx(0x1D1E23), hor: hx(0x22242B), stars: 0.16, warm: 0),
     .init(h: 24,   top: hx(0x191A1F), mid: hx(0x1D1E23), hor: hx(0x22242B), stars: 0.20, warm: 0),
 ]
+#endif
 
 /// Light appearance keeps the same time-of-day movement without beginning from the dark-only
 /// keyframes above. The restrained blue-gray atmosphere settles naturally into the light canvas.
@@ -65,6 +82,33 @@ func liquidSkyAt(_ hour: Double, light: Bool = false) -> (top: Color, mid: Color
     let t = max(0, min(1, (hour - a.h) / (b.h - a.h)))
     return (lerpColor(a.top, b.top, t), lerpColor(a.mid, b.mid, t), lerpColor(a.hor, b.hor, t),
             lerp(a.stars, b.stars, t), lerp(a.warm, b.warm, t))
+}
+
+/// The page colour the sky fades into: `NoopVisualStyle.canvas` in dark, the light page in light.
+private func liquidSkySettle(dark: Bool) -> Color {
+    guard dark else { return Color(.sRGB, red: 242.0 / 255.0, green: 242.0 / 255.0, blue: 247.0 / 255.0, opacity: 1) }
+    #if os(iOS)
+    return hx(0x37323C)
+    #else
+    return hx(0x1D1E23)
+    #endif
+}
+
+/// The sky's colours down the page. On iPhone (fork) most of the light is in the top quarter, like a lamp
+/// above the page, so the cards below it sit on an even colour.
+private func liquidSkyGradient(_ top: Color, _ mid: Color, _ hor: Color) -> Gradient {
+    #if os(iOS)
+    return Gradient(stops: [
+        .init(color: top, location: 0),
+        .init(color: lerpColor(top, mid, 0.72), location: 0.24),
+        .init(color: mid, location: 0.5),
+        .init(color: hor, location: 0.9)])
+    #else
+    return Gradient(stops: [
+        .init(color: top, location: 0),
+        .init(color: mid, location: 0.5),
+        .init(color: hor, location: 0.9)])
+    #endif
 }
 
 /// A precomputed quiet star field (positions fixed; only the count that render
@@ -106,6 +150,29 @@ func liquidStarPeakLift(hour: Double, light: Bool) -> Double {
 /// 03:00 (iPhone 17 Pro simulator): over 5 s of twinkling, 34 pixels of the upper sky changed, each by 1 level.
 let liquidStarMinLift = 2.0
 
+#if os(iOS)
+/// iPhone (fork): Today's stars as dust: they float up the page, sway a little and twinkle, and thin out
+/// towards the bottom, where the cards are. `t` is seconds since the sky appeared: at 0 each speck sits where the
+/// still sky draws it and looks the same, so nothing jumps when the movement starts.
+private func liquidDust(_ ctx: GraphicsContext, _ size: CGSize, stars: Double, t: Double) {
+    let w = size.width, h = size.height
+    guard w > 0, h > 0 else { return }
+    let arrive = min(1, t / 1.5)
+    for s in liquidStars {
+        let pace = 0.5 + (s.sp - 0.2) * 1.8
+        var y = (s.y * h - (5 + s.z * 11) * t).truncatingRemainder(dividingBy: h)
+        if y < 0 { y += h }
+        let x = s.x * w + (sin(t * 0.35 * pace + s.ph) - sin(s.ph)) * 9
+        let twinkle = 0.5 + 0.5 * sin(t * pace * 1.7 + s.ph)
+        let still = liquidStarOpacity(stars: stars, depth: s.z, twinkle: 0)
+        let o = lerp(still, (0.18 + 0.55 * twinkle) * max(0, 1 - y / (h * 0.86)), arrive)
+        if o < liquidStarMinOpacity { continue }
+        let d = lerp(0.6 + s.z * 0.8, 1.4 + s.z * 3.4, arrive)
+        ctx.fill(Path(ellipseIn: CGRect(x: x - d / 2, y: y - d / 2, width: d, height: d)), with: .color(.white.opacity(o)))
+    }
+}
+#endif
+
 struct LiquidSky: View {
     /// Hour of day 0...24. Defaults to live time when nil.
     var hour: Double?
@@ -118,16 +185,16 @@ struct LiquidSky: View {
     /// frame loop stand down from inside, so the gate travels with the view.
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var motion = NoopMotionState.shared
+    #if os(iOS)
+    /// Fork: when the dust started to rise.
+    @State private var began = liquidSeconds(Date())
+    #endif
 
     var body: some View {
         // The sky must dissolve into the SAME canvas colour the body uses (theme-aware surfaceBase),
         // so there is no hard seam where the sky meets the page — light mode made this glaring.
         let dark = scheme == .dark
-        let settle = Color(.sRGB,
-                           red: dark ? 29.0 / 255.0 : 242.0 / 255.0,
-                           green: dark ? 30.0 / 255.0 : 242.0 / 255.0,
-                           blue: dark ? 35.0 / 255.0 : 247.0 / 255.0,
-                           opacity: 1)
+        let settle = liquidSkySettle(dark: dark)
         if Self.pausesFrames(hour: hour ?? liveHour(), light: !dark, poseStill: motion.poseStill(reduceMotion)) {
             // One frame, with no timeline behind it: the breath sits at mid-cycle (`now` 0). A timeline built
             // with `paused: true` is not the same thing. Measured on Today with the stars gone, it made the
@@ -138,6 +205,15 @@ struct LiquidSky: View {
                 render(ctx, size, hour: h, now: 0, settle: settle, light: !dark)
             }
         } else {
+            #if os(iOS)
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
+                let now = liquidSeconds(tl.date)
+                let h = hour ?? liveHour()
+                Canvas { ctx, size in
+                    render(ctx, size, hour: h, now: now, settle: settle, light: !dark, rising: max(0, now - began))
+                }
+            }
+            #else
             TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { tl in
                 let now = liquidSeconds(tl.date)
                 let h = hour ?? liveHour()
@@ -145,6 +221,7 @@ struct LiquidSky: View {
                     render(ctx, size, hour: h, now: now, settle: settle, light: !dark)
                 }
             }
+            #endif
         }
     }
 
@@ -167,21 +244,19 @@ struct LiquidSky: View {
     /// CPU-seconds a minute on Today at night. The still frame keeps drawing those stars, unmoving. Dark
     /// appearance is unchanged: there a drawable star always lifts its pixel more than that.
     static func pausesFrames(hour: Double, light: Bool, poseStill: Bool) -> Bool {
-        poseStill || !liquidSkyHasVisibleStars(liquidSkyAt(hour, light: light).stars)
+        // Fork: the iPhone's plum sky has stars at every hour, so its dust rises by day as well.
+        return poseStill || !liquidSkyHasVisibleStars(liquidSkyAt(hour, light: light).stars)
             || liquidStarPeakLift(hour: hour, light: light) < liquidStarMinLift
     }
 
     private func render(_ base: GraphicsContext, _ size: CGSize, hour: Double, now: Double,
-                        settle: Color, light: Bool) {
+                        settle: Color, light: Bool, rising: Double? = nil) {
         let S = liquidSkyAt(hour, light: light)
         let w = size.width, h = size.height
         var ctx = base
         // the gradient IS the scene
         ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)),
-                 with: .linearGradient(Gradient(stops: [
-                    .init(color: S.top, location: 0),
-                    .init(color: S.mid, location: 0.5),
-                    .init(color: S.hor, location: 0.9)]),
+                 with: .linearGradient(liquidSkyGradient(S.top, S.mid, S.hor),
                                        startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: h)))
         // slow breath of light low in the sky
         let breathe = 0.5 + 0.5 * sin(now * 0.22)
@@ -195,7 +270,14 @@ struct LiquidSky: View {
                                            startPoint: CGPoint(x: 0, y: h * 0.55), endPoint: CGPoint(x: 0, y: h)))
         }
         // stars
-        if liquidSkyHasVisibleStars(S.stars) {
+        var drawStars = liquidSkyHasVisibleStars(S.stars)
+        #if os(iOS)
+        if let rising, drawStars {
+            liquidDust(ctx, size, stars: S.stars, t: rising)
+            drawStars = false
+        }
+        #endif
+        if drawStars {
             for s in liquidStars {
                 let tw = pow(max(0, sin(s.ph + now * s.sp)), 6)
                 let o = liquidStarOpacity(stars: S.stars, depth: s.z, twinkle: tw)
@@ -268,19 +350,12 @@ struct LiquidSkyStatic: View {
     var body: some View {
         let h = hour ?? liveHour()
         let dark = scheme == .dark
-        let settle = Color(.sRGB,
-                           red: dark ? 29.0 / 255.0 : 242.0 / 255.0,
-                           green: dark ? 30.0 / 255.0 : 242.0 / 255.0,
-                           blue: dark ? 35.0 / 255.0 : 247.0 / 255.0,
-                           opacity: 1)
+        let settle = liquidSkySettle(dark: dark)
         Canvas { ctx, size in
             let S = liquidSkyAt(h, light: !dark)
             let w = size.width, hh = size.height
             ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: hh)),
-                     with: .linearGradient(Gradient(stops: [
-                        .init(color: S.top, location: 0),
-                        .init(color: S.mid, location: 0.5),
-                        .init(color: S.hor, location: 0.9)]),
+                     with: .linearGradient(liquidSkyGradient(S.top, S.mid, S.hor),
                                            startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: hh)))
             if liquidSkyHasVisibleStars(S.stars) {
                 for s in liquidStars {

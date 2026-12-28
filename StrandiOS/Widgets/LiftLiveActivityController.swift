@@ -108,6 +108,8 @@ final class LiftLiveActivityController {
             state.detail ?? "", state.next,
             "\(state.stageStartedAt.timeIntervalSince1970)",
             "\(state.restEndsAt?.timeIntervalSince1970 ?? 0)",
+            "\(state.restTargetAt?.timeIntervalSince1970 ?? 0)", state.restReady == true ? "ready" : "",
+            "\(state.readyBpm ?? 0)",
         ].joined(separator: "|")
 
         let contentChanged = signature != lastSignature
