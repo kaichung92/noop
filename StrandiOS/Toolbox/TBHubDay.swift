@@ -31,6 +31,8 @@ struct TBHubWorkout {
         /// Nothing on today's log: the plan's day at this index is up.
         case next(Int)
         case rest
+        /// Today is a holiday with nothing on the log: nothing is due, and the plan waits.
+        case holiday
         case empty
     }
 
@@ -56,7 +58,8 @@ struct TBHubWorkout {
         let next = day.isToday && gym.activePlan?.days.isEmpty == false ? gym.nextPlanDay : nil
         state = Self.state(isToday: day.isToday, logged: !logs.isEmpty, trained: logs.contains(where: \.hasData),
                            finished: finished, running: running,
-                           resting: TBDayTypeStore.shared.isGymRestDay(day.key), next: next)
+                           resting: TBDayTypeStore.shared.isGymRestDay(day.key),
+                           holiday: TBDayTypeStore.shared.isHoliday(day.key), next: next)
     }
 
     /// Workouts are logged under the date on the clock, which after midnight is a day ahead of NOOP's. Today's
@@ -71,13 +74,14 @@ struct TBHubWorkout {
     }
 
     static func state(isToday: Bool, logged: Bool, trained: Bool, finished: Bool, running: Bool,
-                      resting: Bool, next: Int?) -> State {
+                      resting: Bool, holiday: Bool = false, next: Int?) -> State {
         if logged {
             guard isToday else { return trained ? .done : .planned }
             if trained && finished { return .done }
             return trained || running ? .inProgress : .planned
         }
         if resting { return .rest }
+        if holiday && isToday { return .holiday }
         return next.map(State.next) ?? .empty
     }
 
@@ -129,6 +133,7 @@ struct TBHubGymCard: View {
         case .done, .inProgress, .planned: return gym.workoutTitle(workout.logs)
         case .next: return planDay?.name ?? "Workout"
         case .rest: return "Rest day"
+        case .holiday: return "No workout due"
         case .empty: return day.isToday ? "No workout yet" : "No workout"
         }
     }
@@ -141,7 +146,15 @@ struct TBHubGymCard: View {
         case .planned, .next: return ahead
         case .rest where day.isToday: return gym.planDay(at: gym.nextPlanDay).map { "\($0.name) is up next time" } ?? "Nothing logged"
         case .rest, .empty: return day.isFuture ? "Nothing planned" : "Nothing logged"
+        case .holiday: return afterHoliday
         }
+    }
+
+    /// "Push is next, from 4 Jan"
+    private var afterHoliday: String {
+        guard let next = gym.planDay(at: gym.nextPlanDay) else { return "You're on holiday" }
+        let back = TBDayTypeStore.shared.holidayEnd(from: day.key).flatMap(TBDay.date)
+        return "\(next.name) is next" + (back.map { ", from \($0.formatted(.dateTime.day().month(.abbreviated)))" } ?? "")
     }
 
     /// "9 exercises · 27 sets · 4.1 t · 58 min"
@@ -225,18 +238,25 @@ struct TBHubGymCard: View {
             Button("Start") { start(next) }.buttonStyle(TBHubButtonStyle(prominent: isNext))
         case .rest where day.isToday:
             Button("Train anyway") { TBDayTypeStore.shared.trainAnyway(on: day.key) }.buttonStyle(TBHubButtonStyle())
-        case .rest, .empty:
-            if gym.activePlan != nil || !sources.isEmpty {
-                Menu {
-                    planDays(start)
-                    copies
-                    Button("Blank workout", systemImage: "square.dashed", action: openLog)
-                } label: { Text(addTitle) }
-                    .menuStyle(.button)
-                    .buttonStyle(TBHubButtonStyle(prominent: isNext))
-            } else {
-                Button(addTitle, action: openLog).buttonStyle(TBHubButtonStyle(prominent: isNext))
-            }
+        case .rest, .empty: add(addTitle)
+        // The day stays a Holiday, so what there is to eat doesn't change.
+        case .holiday: add("Train anyway")
+        }
+    }
+
+    /// The plan's days, a day to copy or a blank workout; a plain button when there is only the last.
+    @ViewBuilder
+    private func add(_ title: String) -> some View {
+        if gym.activePlan != nil || !sources.isEmpty {
+            Menu {
+                planDays(start)
+                copies
+                Button("Blank workout", systemImage: "square.dashed", action: openLog)
+            } label: { Text(title) }
+                .menuStyle(.button)
+                .buttonStyle(TBHubButtonStyle(prominent: isNext))
+        } else {
+            Button(title, action: openLog).buttonStyle(TBHubButtonStyle(prominent: isNext))
         }
     }
 

@@ -768,6 +768,7 @@ struct LiquidTodayView: View {
 
     private var adviceHeadline: String {
         let today = selectedDayOffset == 0
+        if today && TBTodayHoliday.isToday { return TBTodayHoliday.headline }
         switch readiness.level {
         case .primed: return today ? "Good day to train hard" : "Ready to train hard"
         case .balanced: return today ? "Good day for a steady session" : "Ready for a steady session"
@@ -776,13 +777,28 @@ struct LiquidTodayView: View {
         }
     }
 
+    /// `synthLine`, or on a holiday the same news with no training in it.
+    private var adviceLine: String {
+        guard selectedDayOffset == 0, TBTodayHoliday.isToday else { return chargeDisplay.calibrationDetail ?? synthLine }
+        var instead = chargeDisplay.calibrationDetail
+        switch readiness.level {
+        case .strained, .rundown, .insufficient: instead = instead ?? synthLine
+        case .primed, .balanced: break
+        }
+        var charge: Double?
+        if case .scored(let pct) = chargeDisplay { charge = pct }
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date()).map { Repository.logicalDayKey($0) }
+        return TBTodayHoliday.line(charge: charge, yesterday: repo.days.first { $0.day == yesterday }?.recovery,
+                                   sleptMinutes: displayDay?.totalSleepMin, instead: instead)
+    }
+
     /// What `synthesisSection` says, as one card with the workout button under it.
     private var adviceCard: some View {
         card {
             VStack(alignment: .leading, spacing: 8) {
                 Text(adviceHeadline).font(.system(size: 20, weight: .bold)).foregroundStyle(StrandPalette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(chargeDisplay.calibrationDetail ?? synthLine)
+                Text(adviceLine)
                     .font(.system(size: 15)).foregroundStyle(StrandPalette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 adviceNotes

@@ -91,7 +91,8 @@ enum TBCoachHook {
             let names = trained.prefix(2).map(\.name).joined(separator: " and ")
             let hr = TBGymHRStore.shared.sessions[TBGymStore.key(Date())]?.avg.map { " (heart rate averaged \($0))" } ?? ""
             add(70, "I did \(names)\(trained.count > 2 ? " and more" : "") today\(hr). How did it go?")
-        } else if let plan = gym.activePlan, !plan.days.isEmpty, hour >= 5, hour < 22 {
+        } else if let plan = gym.activePlan, !plan.days.isEmpty, hour >= 5, hour < 22,
+                  !TBDayTypeStore.shared.isHoliday(data.todayKey()) {
             add(55, "Should I train \(plan.days[gym.nextPlanDay].name) today, or rest?")
         }
         var weekCal = Calendar(identifier: .gregorian)
@@ -99,9 +100,12 @@ enum TBCoachHook {
         if let start = weekCal.dateInterval(of: .weekOfYear, for: Date())?.start {
             let startKey = TBGymStore.key(start), todayKey = TBGymStore.key(Date())
             let done = gym.workouts.filter { $0.key >= startKey && $0.key <= todayKey && $0.value.contains(where: \.hasData) }.count
-            let daysLeft = 7 - (weekCal.dateComponents([.day], from: start, to: Date()).day ?? 0)
-            if done < gym.weeklyTarget && gym.weeklyTarget - done >= daysLeft - 1 {
-                add(65, "I've trained \(done) of \(gym.weeklyTarget) sessions this week with \(daysLeft) days left. How should I fit the rest in?")
+            let week = (0..<7).compactMap { weekCal.date(byAdding: .day, value: $0, to: start) }.map(TBGymStore.key)
+            // Days left to train on: a holiday isn't one, and it lowers the target.
+            let open = week.filter { $0 >= todayKey && !TBDayTypeStore.shared.isHoliday($0) }.count
+            let target = TBDayTypeStore.shared.sessionTarget(in: week)
+            if done < target && target - done >= open - 1 && open > 0 {
+                add(65, "I've trained \(done) of \(target) sessions this week with \(open) days left. How should I fit the rest in?")
             }
         }
         let recentFloor = TBGymStore.key(Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date())

@@ -459,17 +459,48 @@ extension String {
 // MARK: - Today's own cards
 
 /// Start, on Today's advice card: today's workout, as the Toolbox tab's hold menu offers it. Nothing on a day
-/// set to Rest, or once the workout is done.
+/// set to Rest, on a holiday with no workout begun, or once the workout is done.
 struct TBTodayStartButton: View {
     @State private var gym = TBGymStore.shared
 
     var body: some View {
         let resting = TBDayTypeStore.shared.assignments[TBDay.todayKey()] == .rest
         let logs = gym.workout(Date())
-        if !resting, logs.isEmpty || !logs.contains(where: \.hasData) {
+        let waiting = !logs.isEmpty || !TBDayTypeStore.shared.isHoliday(TBDay.todayKey())
+        if !resting, waiting, !logs.contains(where: \.hasData) {
             Button(TBToolboxRouter.workoutTitle) { TBToolboxRouter.shared.startWorkout() }
                 .buttonStyle(TBHubButtonStyle(prominent: true))
         }
+    }
+}
+
+/// What Today's advice card says on a holiday, in place of how hard to train.
+enum TBTodayHoliday {
+    static let headline = "You're on holiday"
+
+    @MainActor static var isToday: Bool { TBDayTypeStore.shared.isHoliday(TBDay.todayKey()) }
+
+    /// "Nothing to train today. Charge is up 9 since yesterday and you slept 7 h 40 min." `instead` replaces the
+    /// numbers when there is something the body needs said.
+    static func line(charge: Double?, yesterday: Double?, sleptMinutes: Double?, instead: String? = nil) -> String {
+        let start = "Nothing to train today."
+        if let instead { return start + " " + instead }
+        var facts: [String] = []
+        if let charge {
+            let now = Int(charge.rounded())
+            let change = yesterday.map { now - Int($0.rounded()) }
+            switch change {
+            case .some(let c) where c != 0: facts.append("Charge is \(c > 0 ? "up" : "down") \(abs(c)) since yesterday")
+            case .some: facts.append("Charge is the same as yesterday")
+            case .none: facts.append("Charge is \(now)")
+            }
+        }
+        if let sleptMinutes, sleptMinutes >= 1 {
+            let m = Int(sleptMinutes.rounded())
+            let time = [m >= 60 ? "\(m / 60) h" : nil, m % 60 > 0 ? "\(m % 60) min" : nil].compactMap { $0 }.joined(separator: " ")
+            facts.append(facts.isEmpty ? "You slept \(time)" : "you slept \(time)")
+        }
+        return facts.isEmpty ? start : start + " " + facts.joined(separator: " and ") + "."
     }
 }
 

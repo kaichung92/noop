@@ -506,7 +506,10 @@ final class TBGoalReviewer {
         if let weekStart = weekCal.dateInterval(of: .weekOfYear, for: TBDay.date(today) ?? Date())?.start {
             let startKey = TBGymStore.key(weekStart)
             let sessions = store.workouts.filter { $0.key >= startKey && $0.key <= today && $0.value.contains(where: \.hasData) }.count
-            lines.append("Sessions this week (from Monday): \(sessions) of a \(store.weeklyTarget)-a-week target")
+            let week = TBDayPlanner.weekKeys(today), types = TBDayTypeStore.shared
+            let off = week.filter(types.isHoliday).count
+            lines.append("Sessions this week (from Monday): \(sessions) of a \(store.weeklyTarget)-a-week target"
+                         + (off > 0 ? "; \(off) of its days are holiday, so only \(types.sessionTarget(in: week)) are due" : ""))
         }
 
         // All-time bests for the lifts trained most recently.

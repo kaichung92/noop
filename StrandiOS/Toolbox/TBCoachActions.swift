@@ -128,6 +128,17 @@ enum TBCoachActions {
     When you propose a change, keep the text short: the card shows the details. Do not repeat the JSON \
     or mention the block in your text.
 
+    THINK A CHANGE THROUGH
+    The card works out and shows what else a change moves (calories, protein, gym sessions, the next \
+    workout, workouts already planned), so don't recite those figures, but do say in a sentence what the \
+    change means for the user's week. Before you propose one, check it against their data: what is \
+    planned on those days, their goal, the active plan, a target set by hand. If it clashes with one of \
+    those, say so and propose the other change too, as its own block. If you can't tell which days or \
+    amounts they mean, ask one short question instead of guessing.
+    On a holiday nothing is due at the gym: the week's sessions drop, no workout is suggested and the \
+    plan waits at its next day. For a trip, set every day of it with "from" and "to", and don't push \
+    training on those days or count them as missed.
+
     FOLLOW-UP QUESTIONS
     End every reply, after any change blocks, with three short questions the user is likely to ask \
     next, written in their voice, specific to this reply and their numbers, each under ten words:
@@ -503,7 +514,7 @@ struct TBCoachAction: Decodable {
 
     // ── Finding things ──
 
-    @MainActor private var dayKey: String { date ?? TBDay.todayKey(AppModel.shared?.repo) }
+    @MainActor var dayKey: String { date ?? TBDay.todayKey(AppModel.shared?.repo) }
     @MainActor private var day: Date { TBDay.date(dayKey) ?? TBDay.todayDate(AppModel.shared?.repo) }
     @MainActor private var isFuture: Bool { dayKey > TBDay.todayKey(AppModel.shared?.repo) }
     /// More than two weeks ahead.
@@ -535,7 +546,7 @@ struct TBCoachAction: Decodable {
     }
 
     /// The plan named by `plan`: by id, then by title.
-    @MainActor private var namedPlan: TBWorkoutPlan? {
+    @MainActor var namedPlan: TBWorkoutPlan? {
         let gym = TBGymStore.shared, wanted = (plan ?? "").trimmingCharacters(in: .whitespaces)
         return gym.allPlans.first { $0.id == wanted }
             ?? gym.allPlans.first { $0.title.caseInsensitiveCompare(wanted) == .orderedSame }
@@ -562,7 +573,7 @@ struct TBCoachAction: Decodable {
         return TBCalorieStore.shared.customFoods.first { $0.name.caseInsensitiveCompare(wanted) == .orderedSame }
     }
 
-    @MainActor private func planDays(gym: TBGymStore) -> [TBPlanDay] {
+    @MainActor func planDays(gym: TBGymStore) -> [TBPlanDay] {
         (days ?? []).map { d in
             TBPlanDay(name: d.name, items: d.exercises.map { TBPlanItem(name: gym.resolvedName($0.name), target: $0.target) })
         }
@@ -905,9 +916,9 @@ struct TBCoachAction: Decodable {
             return same(kcalChange, s.kcalChange) && (proteinPerKg.map { abs($0 - s.proteinPerKg) < 0.05 } ?? true)
                 && (fatPercent.map { abs($0 / 100 - s.fatShare) < 0.005 } ?? true)
         case "set_day_type":
-            guard from == nil, store.enabled else { return false }
+            guard store.enabled else { return false }
             let type = dayType.flatMap(TBDayType.init(text:))
-            return store.assignments[dayKey] == type
+            return dayTypeKeys.allSatisfy { store.assignments[$0] == type }
         case "set_day_type_options":
             let pat = pattern.map { $0.lowercased() == "auto" ? nil : $0.uppercased() }
             return (enabled == nil || enabled == store.enabled) && (spreadCheat == nil || spreadCheat == store.spreadCheat)
@@ -949,7 +960,7 @@ struct TBCoachAction: Decodable {
         }
     }
 
-    private static func burnText(_ d: Double) -> String {
+    static func burnText(_ d: Double) -> String {
         d >= 0 ? "\(tbFmt0(d)) under burn" : "\(tbFmt0(-d)) over burn"
     }
 
@@ -1263,7 +1274,7 @@ struct TBCoachAction: Decodable {
     }
 
     /// One day's food log and plan, put back as they were.
-    @MainActor private static func foodSnapshot(_ key: String) -> () -> Void {
+    @MainActor static func foodSnapshot(_ key: String) -> () -> Void {
         let food = TBCalorieStore.shared
         let was = food.logs[key], plannedWas = food.planned[key]
         return {
@@ -1274,14 +1285,14 @@ struct TBCoachAction: Decodable {
     }
 
     /// One day's workout, put back as it was.
-    @MainActor private static func gymDaySnapshot(_ day: Date) -> () -> Void {
+    @MainActor static func gymDaySnapshot(_ day: Date) -> () -> Void {
         let gym = TBGymStore.shared
         let was = gym.workout(day)
         return { gym.setWorkout(was, on: day) }
     }
 
     /// The plans, which one is active and where it is up to, and the exercise library (plans can add to it).
-    @MainActor private static func gymPlansSnapshot() -> () -> Void {
+    @MainActor static func gymPlansSnapshot() -> () -> Void {
         let gym = TBGymStore.shared
         let plans = gym.customPlans, active = gym.activePlanID, last = gym.planLastDay, library = gym.customExercises
         let lastKey = gym.planLastDayKey
@@ -1330,6 +1341,23 @@ struct TBActionPreview {
     var detail: [String] = []
     /// Deletes or clears something: the card is drawn in red.
     var destructive = false
+    /// What else moves with the change, worked out by the app: a holiday's calories and sessions.
+    var knockOns: [Row] = []
+    /// Follow-ups the user can leave out, each with a switch, on to begin with.
+    var options: [Option] = []
+    var optionsTitle = "Already planned"
+
+    struct Option: Identifiable {
+        let id: String
+        /// Beside the switch: "Remove Pull on Wednesday".
+        let label: String
+        /// The row once applied: with the switch on, and off.
+        let done: Row
+        let kept: Row
+        /// Makes the follow-up and returns what undoes it.
+        let apply: @MainActor () -> () -> Void
+    }
+
     /// Why the change can't be made as written (nothing by that name, a built-in that can't be edited).
     /// The card shows this instead of Apply.
     var blocked: String?
@@ -1367,13 +1395,24 @@ final class TBCoachActionState {
         }
     }
 
-    func apply(_ action: TBCoachAction, key: String) {
+    /// `leavingOut`: the follow-ups whose switch was turned off.
+    func apply(_ action: TBCoachAction, key: String, leavingOut off: Set<String> = []) {
         guard status[key] != .applied else { return }
         var shown = action.preview()
+        action.addKnockOns(to: &shown)
+        let options = shown.options
+        shown.knockOns += options.map { off.contains($0.id) ? $0.kept : $0.done }
+        shown.options = []
         shown.blocked = nil
         for i in shown.rows.indices { shown.rows[i].from = nil }
+        for i in shown.knockOns.indices { shown.knockOns[i].from = nil }
         appliedPreviews[key] = shown
-        undos[key] = action.apply()
+        let undo = action.apply()
+        let more = options.filter { !off.contains($0.id) }.map { $0.apply() }
+        undos[key] = {
+            for u in more.reversed() { u() }
+            undo()
+        }
         undoable.insert(key)
         set(.applied, for: key)
         Self.refreshWidget()
@@ -1413,6 +1452,8 @@ final class TBCoachActionState {
 struct TBCoachActionCard: View {
     let block: CoachActionBlock
     @State private var showDetail = false
+    /// Follow-ups switched off on this card.
+    @State private var off: Set<String> = []
 
     private var state: TBCoachActionState { .shared }
 
@@ -1434,23 +1475,27 @@ struct TBCoachActionCard: View {
 
     private func card(_ action: TBCoachAction) -> some View {
         let status = state.status[block.key]
-        let p = status == .applied ? (state.appliedPreviews[block.key] ?? action.preview(applied: true)) : action.preview()
+        let p = preview(action, status)
         let accent: Color = p.destructive ? .tbLossRed : .tbGold
         return VStack(alignment: .leading, spacing: 8) {
             tbCaps(p.title, accent)
             if let h = p.headline {
                 Text(h).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.tbText)
             }
-            ForEach(Array(p.rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(row.label).foregroundStyle(Color.tbMuted)
-                    Spacer(minLength: 8)
-                    Text(status == .applied || row.from == nil ? row.to : "\(row.from!) → \(row.to)")
-                        .fontWeight(.semibold)
+            rows(p.rows, applied: status == .applied)
+            if !p.knockOns.isEmpty {
+                heading(status == .applied ? "This also changed" : "This also changes")
+                rows(p.knockOns, applied: status == .applied)
+            }
+            if !p.options.isEmpty {
+                heading(p.optionsTitle)
+                ForEach(p.options) { o in
+                    Toggle(o.label, isOn: Binding(get: { !off.contains(o.id) },
+                                                  set: { on in if on { off.remove(o.id) } else { off.insert(o.id) } }))
+                        .font(.system(size: 14))
                         .foregroundStyle(Color.tbText)
-                        .multilineTextAlignment(.trailing)
+                        .tint(accent)
                 }
-                .font(.system(size: 14))
             }
             if showDetail {
                 VStack(alignment: .leading, spacing: 3) {
@@ -1470,6 +1515,31 @@ struct TBCoachActionCard: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.tbCard))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .strokeBorder(status == nil && p.blocked == nil ? accent.opacity(0.6) : Color.tbStroke, lineWidth: 1))
+    }
+
+    private func preview(_ action: TBCoachAction, _ status: TBCoachActionState.Status?) -> TBActionPreview {
+        if status == .applied { return state.appliedPreviews[block.key] ?? action.preview(applied: true) }
+        var p = action.preview()
+        action.addKnockOns(to: &p)
+        return p
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.tbText).padding(.top, 4)
+    }
+
+    private func rows(_ rows: [TBActionPreview.Row], applied: Bool) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(row.label).foregroundStyle(Color.tbMuted)
+                Spacer(minLength: 8)
+                Text(applied || row.from == nil ? row.to : "\(row.from!) → \(row.to)")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.tbText)
+                    .multilineTextAlignment(.trailing)
+            }
+            .font(.system(size: 14))
+        }
     }
 
     @ViewBuilder
@@ -1492,7 +1562,7 @@ struct TBCoachActionCard: View {
                 Text("Not applied").font(.system(size: 14)).foregroundStyle(Color.tbMuted)
                 Spacer(minLength: 0)
                 if p.blocked == nil {
-                    Button(p.applyLabel) { state.apply(action, key: block.key) }
+                    Button(p.applyLabel) { state.apply(action, key: block.key, leavingOut: off) }
                         .buttonStyle(TBPillButtonStyle(compact: true))
                 }
             }
@@ -1505,7 +1575,7 @@ struct TBCoachActionCard: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    Button(p.applyLabel) { state.apply(action, key: block.key) }
+                    Button(p.applyLabel) { state.apply(action, key: block.key, leavingOut: off) }
                         .buttonStyle(TBPillButtonStyle(prominent: true, compact: true, fill: accent))
                     if !p.detail.isEmpty { detailButton }
                     Spacer(minLength: 0)

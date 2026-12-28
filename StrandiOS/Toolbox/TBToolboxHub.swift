@@ -18,17 +18,23 @@ final class TBToolboxRouter {
     func open(_ screen: TBToolboxScreen) { pending = screen }
 
     /// Opens today's gym log. With nothing logged yet and a plan active, the plan's next day goes in
-    /// first, as the Workouts screen's Start does; on a day set to Rest it opens blank.
+    /// first, as the Workouts screen's Start does; on a day set to Rest or Holiday it opens blank.
     @MainActor
     func startWorkout() {
         let gym = TBGymStore.shared
         let today = Date()
         // Day types run on NOOP's day (as Calories does), not the calendar date.
-        let resting = TBDayTypeStore.shared.assignments[TBDay.todayKey()] == .rest
-        if gym.workout(today).isEmpty, let plan = gym.activePlan, !plan.days.isEmpty, !resting {
+        if gym.workout(today).isEmpty, let plan = gym.activePlan, !plan.days.isEmpty, !Self.dayOff {
             gym.startPlanDay(gym.nextPlanDay, on: today)
         }
         open(.gymLog)
+    }
+
+    /// Today is set to Rest or Holiday, so no plan day is offered.
+    @MainActor
+    private static var dayOff: Bool {
+        let types = TBDayTypeStore.shared, today = TBDay.todayKey()
+        return types.assignments[today] == .rest || types.isHoliday(today)
     }
 
     /// The hold menu's gym line: carry on with today's workout, or start the plan's next day.
@@ -36,7 +42,7 @@ final class TBToolboxRouter {
     static var workoutTitle: String {
         let gym = TBGymStore.shared
         if !gym.workout(Date()).isEmpty { return "Open today's workout" }
-        if let plan = gym.activePlan, plan.days.indices.contains(gym.nextPlanDay) {
+        if !dayOff, let plan = gym.activePlan, plan.days.indices.contains(gym.nextPlanDay) {
             return "Start \(plan.days[gym.nextPlanDay].name)"
         }
         return "Start a workout"

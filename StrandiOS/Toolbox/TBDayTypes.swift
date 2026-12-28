@@ -238,8 +238,9 @@ final class TBDayTypeStore {
     /// The type of `key`, and whether it was picked automatically. Past days without a hand-set type are
     /// Training when a session was logged (or, with the option on, effort was high), else Rest. Today
     /// and later follow the week pattern until a session is logged.
-    func type(on key: String, today: String) -> (type: TBDayType, auto: Bool) {
-        if let t = assignments[key] { return (t, false) }
+    /// `assigned` stands in for the hand-set days, to see what a change would do before it is made.
+    func type(on key: String, today: String, assigned: [String: TBDayType]? = nil) -> (type: TBDayType, auto: Bool) {
+        if let t = (assigned ?? assignments)[key] { return (t, false) }
         let gym = TBGymStore.shared
         let logs = gym.workouts[key] ?? []
         // Lifting makes a training day. Cardio alone (a walk, an easy run) keeps a rest day a rest day: its
@@ -273,6 +274,37 @@ extension TBDayTypeStore {
     func trainAnyway(on key: String) {
         if assignments[key] != nil { assignments[key] = nil }
         if isGymRestDay(key) { assignments[key] = .training }
+    }
+
+    // ── Holidays: nothing is due at the gym ──
+
+    /// Whether `key` is a holiday. Day types have to be on, as they are for every screen that shows one.
+    func isHoliday(_ key: String) -> Bool { enabled && assignments[key] == .holiday }
+
+    /// The first day after the holiday `key` is in, or nil when it runs on for months.
+    func holidayEnd(from key: String, assigned: [String: TBDayType]? = nil) -> String? {
+        let days = assigned ?? assignments
+        guard var d = TBDay.date(key) else { return nil }
+        for _ in 0..<120 {
+            guard let next = Calendar.current.date(byAdding: .day, value: 1, to: d) else { return nil }
+            d = next
+            let k = TBCalorieStore.dayFormat.string(from: d)
+            if days[k] != .holiday { return k }
+        }
+        return nil
+    }
+
+    /// The gym sessions to aim for over a week's days: the weekly target, less the usual training days that
+    /// are holidays, and never more than the days left. 0 = nothing due. `base` and `assigned` stand in for the
+    /// weekly target and the hand-set days, to see what a change would do.
+    func sessionTarget(in keys: [String], base: Int? = nil, assigned: [String: TBDayType]? = nil) -> Int {
+        let target = base ?? TBGymStore.shared.weeklyTarget
+        let days = assigned ?? (enabled ? assignments : [:])
+        let off = keys.filter { days[$0] == .holiday }
+        guard !off.isEmpty else { return target }
+        let usual = weekPattern
+        let missed = off.filter { k in TBDay.date(k).map { usual[Self.weekdayIndex($0)] == .training } ?? false }.count
+        return max(0, min(target - missed, keys.count - off.count))
     }
 }
 
@@ -326,6 +358,10 @@ struct TBDayPlanner {
     let known: [String: TBEnergyDay]
     /// The weight-trend correction, worked out once and only when a cheat day needs paying back.
     private let calibration: TBCalibration?
+    /// The hand-set days: the store's, or the ones a change would leave.
+    private let assignments: [String: TBDayType]
+    /// Day types are on, or a change would turn them on.
+    let isOn: Bool
     /// The usual week, worked out once (it reads four weeks of the gym log).
     private let usualWeek: [TBDayType]
     /// Day types and balanced deficits already worked out for this planner.
@@ -336,16 +372,18 @@ struct TBDayPlanner {
         var shares: [String: Double] = [:]
     }
 
-    init(data: TBEnergyData, known: [String: TBEnergyDay] = [:]) {
+    /// `assigned` plans the days as if these were the hand-set ones, with day types on.
+    init(data: TBEnergyData, known: [String: TBEnergyDay] = [:], assigned: [String: TBDayType]? = nil) {
         self.data = data
         self.known = known
         let store = TBDayTypeStore.shared
-        calibration = store.enabled && store.spreadCheat && store.assignments.values.contains(.cheat) ? data.calibration() : nil
+        assignments = assigned ?? store.assignments
+        isOn = assigned != nil || store.enabled
+        calibration = isOn && store.spreadCheat && assignments.values.contains(.cheat) ? data.calibration() : nil
         usualWeek = store.weekPattern
     }
 
     var store: TBDayTypeStore { .shared }
-    var isOn: Bool { store.enabled }
 
     /// Lean mass from the latest weight and body fat; a quarter off weight when there is no body fat.
     private var leanMass: Double? {
@@ -368,7 +406,7 @@ struct TBDayPlanner {
     /// The day's plan. Nil when day types are off.
     func day(_ key: String) -> TBPlannedDay? {
         guard isOn else { return nil }
-        let (type, auto) = store.type(on: key, today: data.todayKey())
+        let (type, auto) = store.type(on: key, today: data.todayKey(), assigned: assignments)
         return day(key, as: type, auto: auto)
     }
 
@@ -410,10 +448,10 @@ struct TBDayPlanner {
     private func currentType(_ key: String, today: String) -> TBDayType {
         if let t = memo.types[key] { return t }
         let t: TBDayType
-        if let a = store.assignments[key] {
+        if let a = assignments[key] {
             t = a
         } else if key < today || (TBGymStore.shared.workouts[key] ?? []).isEmpty == false || store.useEffort {
-            t = store.type(on: key, today: today).type
+            t = store.type(on: key, today: today, assigned: assignments).type
         } else {
             t = TBDay.date(key).map { usualWeek[TBDayTypeStore.weekdayIndex($0)] } ?? .rest
         }
@@ -424,7 +462,7 @@ struct TBDayPlanner {
     /// The type a later day was expected to be when an earlier, past day's share was set: set by hand,
     /// else the usual week. Hindsight (a session logged after) does not rewrite a past day's target.
     private func expectedType(_ key: String) -> TBDayType {
-        if let a = store.assignments[key] { return a }
+        if let a = assignments[key] { return a }
         return TBDay.date(key).map { usualWeek[TBDayTypeStore.weekdayIndex($0)] } ?? .rest
     }
 
@@ -481,11 +519,11 @@ struct TBDayPlanner {
         let week = Self.weekKeys(key)
         guard let calibration, let i = week.firstIndex(of: key) else { return 0 }
         var total = 0.0
-        for (j, k) in week.enumerated() where j < i && store.assignments[k] == .cheat {
+        for (j, k) in week.enumerated() where j < i && assignments[k] == .cheat {
             guard let e = energy(k), let eaten = e.inKcal, e.source != .none else { continue }
             let over = eaten - (data.targetBurn(e, calibration: calibration) - TBEnergyTarget.deficit)
             guard over > 0 else { continue }
-            let after = week[(j + 1)...].filter { store.type(on: $0, today: today).type.isAutomatic }.count
+            let after = week[(j + 1)...].filter { store.type(on: $0, today: today, assigned: assignments).type.isAutomatic }.count
             if after > 0 { total += over / Double(after) }
         }
         return min(total, 400)

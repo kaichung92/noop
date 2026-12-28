@@ -311,14 +311,27 @@ struct TBHubTrainingCard: View {
         let last = gym.totals(before)
         let muscles = gym.setsPerMuscle(keys)
         let week = Set(keys)
+        let types = TBDayTypeStore.shared
+        let target = types.sessionTarget(in: keys)
+        let off = keys.filter(types.isHoliday).count
+        // Holidays took every session: no target, and no empty bars either until something is trained.
+        let nothingDue = off > 0 && target == 0
         let records = gym.records.filter { week.contains($0.date) }.prefix(4)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 TBHubTitle("Training") { TBToolboxRouter.shared.open(.gym) }
-                sessions(now.sessions)
+                if nothingDue {
+                    Text(now.sessions > 0 ? "\(now.sessions) session\(now.sessions == 1 ? "" : "s")" : isCurrent ? "Off this week" : "Week off")
+                        .font(.system(size: 13)).monospacedDigit().foregroundColor(.tbMuted)
+                } else {
+                    sessions(now.sessions, of: target)
+                }
             }
-            if !muscles.isEmpty {
-                Text("Sets per muscle").font(.system(size: 12)).foregroundColor(.tbMuted).padding(.top, 2)
+            if nothingDue && now.sets == 0 {
+                Text(Self.offText(off, of: keys.count, isCurrent: isCurrent))
+                    .font(.system(size: 12)).foregroundColor(.tbMuted).padding(.top, 2)
+            } else if !muscles.isEmpty {
+                Text(off == 0 ? "Sets per muscle" : "\(off) day\(off == 1 ? "" : "s") off · sets per muscle").font(.system(size: 12)).foregroundColor(.tbMuted).padding(.top, 2)
                 muscleBars(muscles).padding(.top, 4)
             }
             if !records.isEmpty {
@@ -331,10 +344,15 @@ struct TBHubTrainingCard: View {
         .tbHubCard()
     }
 
+    /// Under "Training" in a week with nothing due.
+    static func offText(_ off: Int, of days: Int, isCurrent: Bool) -> String {
+        guard off == days else { return "\(off) day\(off == 1 ? "" : "s") on holiday, so nothing \(isCurrent ? "is" : "was") due" }
+        return isCurrent ? "Nothing due while you're on holiday" : "On holiday all week"
+    }
+
     /// "3 of 5 sessions": tap to set the weekly target.
-    private func sessions(_ count: Int) -> some View {
-        let target = gym.weeklyTarget
-        return Menu {
+    private func sessions(_ count: Int, of target: Int) -> some View {
+        Menu {
             Picker("Sessions a week", selection: Binding(get: { gym.weeklyTargetSetting }, set: { gym.weeklyTargetSetting = $0 })) {
                 Text("Follow my plan").tag(0)
                 ForEach(1...7, id: \.self) { Text("\($0) a week").tag($0) }

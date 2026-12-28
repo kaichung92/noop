@@ -634,9 +634,13 @@ final class TBGymStore {
     /// Sessions a week to aim for: set by hand, else the first number in the active plan's schedule
     /// ("4 days a week"), else 3.
     var weeklyTarget: Int {
-        if weeklyTargetSetting > 0 { return weeklyTargetSetting }
-        if let n = activePlan?.schedule.split(whereSeparator: { !$0.isNumber }).first.flatMap({ Int($0) }), n > 0 { return n }
-        return 3
+        weeklyTargetSetting > 0 ? weeklyTargetSetting : Self.sessionsAWeek(activePlan) ?? 3
+    }
+
+    /// The first number in a plan's schedule: 4 for "4 days a week".
+    static func sessionsAWeek(_ plan: TBWorkoutPlan?) -> Int? {
+        let n = plan?.schedule.split(whereSeparator: { !$0.isNumber }).first.flatMap { Int($0) }
+        return n.flatMap { $0 > 0 ? $0 : nil }
     }
 
     func deletePlan(_ id: String) {

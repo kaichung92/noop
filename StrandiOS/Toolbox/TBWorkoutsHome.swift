@@ -106,6 +106,22 @@ struct TBWorkoutsHomeView: View {
                     Button("Train anyway") { TBDayTypeStore.shared.trainAnyway(on: todayKey) }
                         .buttonStyle(TBPillButtonStyle(compact: true))
                 }
+            } else if TBDayTypeStore.shared.isHoliday(todayKey) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("No workout due").font(.system(size: 18, weight: .bold)).foregroundColor(.tbText)
+                        Text("You're on holiday").font(.caption).foregroundColor(.tbMuted)
+                    }
+                    Spacer(minLength: 8)
+                    Menu {
+                        ForEach(Array((gym.activePlan?.days ?? []).enumerated()), id: \.offset) { i, day in
+                            Button(day.name) { gym.startPlanDay(i, on: Date()); openDay = Date() }
+                        }
+                        Button { openDay = Date() } label: { Label("Blank workout", systemImage: "square.dashed") }
+                    } label: { Text("Train anyway") }
+                    .menuStyle(.button)
+                    .buttonStyle(TBPillButtonStyle(compact: true))
+                }
             } else if let plan = gym.activePlan, !plan.days.isEmpty {
                 let next = gym.nextPlanDay
                 let d = plan.days[next]
@@ -193,12 +209,16 @@ struct TBWorkoutsHomeView: View {
         let keys = days.map(TBGymStore.key)
         let now = gym.totals(keys)
         let before = gym.totals(weekKeys(offset: -1).map(TBGymStore.key))
-        let target = gym.weeklyTarget
+        let target = TBDayTypeStore.shared.sessionTarget(in: keys)
+        let nothingDue = target == 0
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 tbCaps("This week")
                 Spacer()
-                Menu {
+                if nothingDue {
+                    Text(now.sessions > 0 ? "\(now.sessions) session\(now.sessions == 1 ? "" : "s")" : "Off this week")
+                        .font(.caption).monospacedDigit().foregroundColor(.tbMuted)
+                } else { Menu {
                     Picker("Sessions a week", selection: Binding(get: { gym.weeklyTargetSetting }, set: { gym.weeklyTargetSetting = $0 })) {
                         Text("Follow my plan").tag(0)
                         ForEach(1...7, id: \.self) { Text("\($0) a week").tag($0) }
@@ -210,7 +230,7 @@ struct TBWorkoutsHomeView: View {
                     }
                     .font(.caption)
                     .foregroundColor(now.sessions >= target ? .tbProteinC : .tbMuted)
-                }
+                } }
             }
             HStack(alignment: .top, spacing: 0) {
                 ForEach(Array(days.enumerated()), id: \.offset) { i, d in
@@ -222,7 +242,7 @@ struct TBWorkoutsHomeView: View {
                 dayPanel(days[i], key: k)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            muscleSets(keys)
+            if !nothingDue || now.sets > 0 { muscleSets(keys) }
             weekRecords(keys)
             Divider().overlay(Color.tbStroke).padding(.top, 12)
             HStack(alignment: .top) {
