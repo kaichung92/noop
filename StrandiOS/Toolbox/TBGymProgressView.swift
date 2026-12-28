@@ -38,7 +38,7 @@ struct TBGymProgressView: View {
             }
             .padding(16)
         }
-        .background(Color.tbBg)
+        .background(TBPageBackground())
         .navigationTitle("Progress")
         .onChange(of: current) { _, _ in pickedDate = nil }
     }

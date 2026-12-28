@@ -166,14 +166,14 @@ struct TBToolboxHubView: View {
         .onChange(of: scenePhase) { _, phase in if phase == .active { visits += 1 } }
         .navigationDestination(for: TBToolboxScreen.self) { screen in
             TBToolboxScreenHost(screen: screen)
-                .background(StrandPalette.surfaceBase.ignoresSafeArea())
+                .background(TBPageBackground())
                 .navigationBarTitleDisplayMode(.inline)
         }
         .sheet(isPresented: $editing) { TBHubEditView() }
     }
 
     private var titleRow: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 8) {
             Text("Toolbox").font(StrandFont.rounded(28)).foregroundStyle(StrandPalette.textPrimary)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
@@ -187,8 +187,10 @@ struct TBToolboxHubView: View {
 
     private func link(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(StrandPalette.accent)
-                .padding(.leading, 20)
+            Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(StrandPalette.textPrimary)
+                .padding(.horizontal, 14)
+                .frame(height: 38)
+                .background(StrandPalette.surfaceOverlay.opacity(0.8), in: Capsule())
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
         }

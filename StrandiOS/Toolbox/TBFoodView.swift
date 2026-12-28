@@ -109,7 +109,7 @@ struct TBFoodView: View {
             TBEnergyHistory(data: data, deficit: deficit, selectedDay: dayKey) { pickedDay = $0 }
         }
         .scrollContentBackground(.hidden)
-        .background(Color.tbBg)
+        .background(TBPageBackground())
         .contentMargins(.bottom, 88, for: .scrollContent)  // room for the + button
         .overlay(alignment: .bottomTrailing) { addButton }
         .navigationTitle("Calories")

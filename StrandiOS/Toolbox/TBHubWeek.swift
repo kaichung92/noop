@@ -587,7 +587,7 @@ struct TBHubButtonStyle: ButtonStyle {
             .lineLimit(1)
             .padding(.horizontal, round ? 0 : inset)
             .frame(width: round ? 40 : nil, height: 40)
-            .background(Capsule().fill(prominent ? Color.tbGold : Color.tbText.opacity(0.06)))
+            .background(Capsule().fill(prominent ? Color.tbGold : StrandPalette.surfaceOverlay))
             .opacity(configuration.isPressed ? 0.8 : 1)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             // 44 points to tap, 40 to look at.

@@ -205,7 +205,7 @@ struct TBPlanDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Color.tbBg)
+        .background(TBPageBackground())
         .navigationBarTitleDisplayMode(.inline)
     }
 

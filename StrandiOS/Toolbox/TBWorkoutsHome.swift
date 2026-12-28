@@ -35,7 +35,7 @@ struct TBWorkoutsHomeView: View {
             }
             .padding(16)
         }
-        .background(Color.tbBg)
+        .background(TBPageBackground())
         .navigationTitle("Workouts")
         .onAppear { refresh += 1 }
         .navigationDestination(item: $openDay) { d in

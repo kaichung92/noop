@@ -6,7 +6,7 @@ private func tbParseBody(_ s: String) -> Double? {
     Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
 }
 
-/// Weight and body fat, as panels: weight and body fat now, fat vs lean, progress toward the goal, the
+/// Weight and body fat: the weight dial, a card per number, fat vs lean, progress toward the goal, the
 /// weigh-ins chart, the plan, the weekly review, and recent weigh-ins.
 struct TBBodyView: View {
     @Environment(TBBodyStore.self) private var body_
@@ -48,7 +48,8 @@ struct TBBodyView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                nowRow
+                dial
+                numbers
                 if let w = body_.currentWeight, let f = body_.currentFat { composition(weight: w, fat: f) }
                 goalSection
                 chartPanel
@@ -72,28 +73,20 @@ struct TBBodyView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 72)  // room for the + button
         }
-        .background(Color.tbBg)
-        .overlay(alignment: .bottomTrailing) {
-            Button { sheet = .weighIn } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(Color.tbOnGold)
-                    .frame(width: 58, height: 58)
-                    .background(Circle().fill(Color.tbGold))
-                    .shadow(color: Color.tbBg.opacity(0.5), radius: 8, y: 4)
-            }
-            .padding(.trailing, 20)
-            .padding(.bottom, 16)
-            .accessibilityLabel("Log weigh-in")
-        }
+        .background(TBPageBackground())
         .navigationTitle("Body")
+        .navigationBarTitleDisplayMode(.inline)
         .task { TBGoalReviewer.shared.runIfDue() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { sheet = .importData } label: { Image(systemName: "square.and.arrow.down") }
-                    .accessibilityLabel("Import from Android Toolbox")
+                Menu {
+                    Button { sheet = .goal } label: { Label("Edit goal", systemImage: "target") }
+                    Button { sheet = .importData } label: {
+                        Label("Import from Android Toolbox", systemImage: "square.and.arrow.down")
+                    }
+                } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
             }
         }
         .sheet(item: $sheet) { s in
@@ -108,38 +101,56 @@ struct TBBodyView: View {
 
     // MARK: Now
 
-    private var nowRow: some View {
-        let latest = entries.last
-        let latestFat = entries.last { $0.fat != nil }
-        let trend = TBBodyStore.trendPerWeek(entries)
-        let fatChange = TBBodyStore.change(entries, days: 28) { $0.fat }
+    private var dial: some View {
+        TBBodyDial(
+            progress: TBBodyProgress(now: body_.currentWeight,
+                                     start: body_.goalSince.flatMap { body_.averages(on: $0).weight },
+                                     goal: body_.targetWeight, pace: TBBodyStore.trendPerWeek(entries),
+                                     planWeeks: body_.plan?.etaWeeks),
+            logWeight: { sheet = .weighIn }, editGoal: { sheet = .goal })
+    }
+
+    /// The weigh-ins of the last eight weeks, as 7-day averages of whatever `value` picks.
+    private func recent(_ value: @escaping (TBBodyEntry) -> Double?) -> [Double] {
+        let list = entries.filter { value($0) != nil }
+        guard let last = list.last else { return [] }
+        let from = TBBodyStore.dayNumber(last.date) - 55
+        return zip(list, TBBodyStore.rollingAverage(list, value))
+            .filter { TBBodyStore.dayNumber($0.0.date) >= from }.compactMap(\.1)
+    }
+
+    @ViewBuilder private var numbers: some View {
+        TBSectionTitle("Body")
+        paceCard
+        if let fat = body_.currentFat {
+            TBNumberCard("Body fat", value: "\(tbKg(fat))%", values: recent { $0.fat })
+        }
+        if let lean = TBBodyStore.leanMass(entries) {
+            TBNumberCard("Lean mass", value: "\(tbKg(lean)) kg", values: recent { $0.leanMass })
+        }
+        if let plan = body_.plan {
+            Button { sheet = .goal } label: {
+                TBNumberCard(title: "Goal plan", icon: "checkmark.circle.fill", word: plan.phase.title,
+                             value: tbDeficitText(plan.deficit)) {
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(StrandPalette.textSecondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Edit goal")
+        }
+    }
+
+    private var paceCard: some View {
         // trendPerWeek needs 6+ weigh-ins spanning 2+ weeks within the last 4.
         let lastDay = entries.last.map { TBBodyStore.dayNumber($0.date) } ?? 0
-        let recentCount = entries.filter { lastDay - TBBodyStore.dayNumber($0.date) <= 27 }.count
-        let trendWait = recentCount < 6 ? "Trend after \(6 - recentCount) more" : "Trend after 2 weeks"
-        return HStack(alignment: .top, spacing: 8) {
-            tile {
-                tbCaps("Weight")
-                Text(body_.currentWeight.map { "\(tbKg($0))" } ?? "—")
-                    .font(.system(size: 26, weight: .bold)).monospacedDigit().foregroundColor(.tbGold)
-                    + Text(body_.currentWeight == nil ? "" : " kg").font(.caption).foregroundColor(.tbMuted)
-                Text(latest.map { "7-day avg · \(dayName($0.date) == "Today" ? "today" : "latest") \(tbKg($0.weight))" } ?? "Log a weigh-in")
-                    .font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8)
-                Text(trend.map { String(format: "%+.2f kg/wk", $0) } ?? (latest == nil ? " " : trendWait))
-                    .font(.caption).monospacedDigit().foregroundColor(.tbText).padding(.top, 3)
-            }
-            tile {
-                tbCaps("Body fat")
-                Text(body_.currentFat.map { tbKg($0) } ?? "—")
-                    .font(.system(size: 26, weight: .bold)).monospacedDigit().foregroundColor(.tbText)
-                    + Text(body_.currentFat == nil ? "" : "%").font(.caption).foregroundColor(.tbMuted)
-                Text(latestFat.map { "7-day avg · \(dayName($0.date) == "Today" ? "today" : "latest") \(tbKg($0.fat ?? 0))" } ?? "Log body fat")
-                    .font(.caption).monospacedDigit().foregroundColor(.tbMuted).lineLimit(1).minimumScaleFactor(0.8)
-                Text(fatChange.map { String(format: "%+.1f pts in 4 wk", $0) } ?? " ")
-                    .font(.caption).monospacedDigit()
-                    .foregroundColor((fatChange ?? 0) < 0 ? .tbProteinC : .tbText)
-                    .padding(.top, 3)
-            }
+        let count = entries.filter { lastDay - TBBodyStore.dayNumber($0.date) <= 27 }.count
+        let wait = count < 6 ? "After \(6 - count) more weigh-in\(count == 5 ? "" : "s")" : "After 2 weeks of weigh-ins"
+        let pace = TBBodyStore.trendPerWeek(entries)
+        let trend: TBTrend? = pace.map { $0 >= 0.05 ? .rising : $0 <= -0.05 ? .falling : .steady }
+        return TBNumberCard(title: "Weekly pace", icon: trend?.icon, word: trend?.word,
+                            value: pace.map { String(format: "%.2f kg a week", abs($0)) } ?? wait) {
+            TBTrendLine(values: recent { $0.weight })
         }
     }
 
@@ -252,7 +263,7 @@ struct TBBodyView: View {
                 .frame(width: 170)
             }
             if entries.isEmpty {
-                Text("No weigh-ins yet. Tap + to log one.").font(.subheadline).foregroundColor(.tbMuted)
+                Text("No weigh-ins yet. Tap Log weight to add one.").font(.subheadline).foregroundColor(.tbMuted)
                     .frame(maxWidth: .infinity, minHeight: 80)
             } else {
                 chart

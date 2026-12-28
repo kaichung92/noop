@@ -149,7 +149,7 @@ struct TBGymView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Color.tbBg)
+        .background(TBPageBackground())
         .safeAreaInset(edge: .bottom) {
             TBGymSessionBar { confirmFinish = true }
         }

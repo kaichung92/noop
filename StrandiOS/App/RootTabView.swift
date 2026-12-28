@@ -54,6 +54,8 @@ struct RootTabView: View {
     /// Selected tab — bound so tab switches can crossfade (README §Motion: ~240ms opacity swap
     /// between tab roots, calm easing). Defaults to Today.
     @State private var selectedTab: Int = 0
+    /// Fork: the tab Coach was opened from, which its ✕ goes back to.
+    @State private var tabBeforeCoach: Int = 0
     @State private var foodLinks = TBFoodLinkRouter.shared
     /// Toolbox (fork): requests to open Calories, Workouts or Body (or today's gym log) on the Toolbox tab.
     @State private var toolboxRouter = TBToolboxRouter.shared
@@ -174,8 +176,14 @@ struct RootTabView: View {
                     Tab("Coach", systemImage: "sparkles", value: 3) {
                         tabStack(CoachView(), path: $tabPaths[3], scrollSignal: scrollTop[3])
                             .modifier(TBReservesTabBar(height: tabBarSpace))
+                            .environment(\.tbCloseCoach) { selectedTab = tabBeforeCoach }
                     }
                 }
+            }
+            .onChange(of: selectedTab) { old, new in
+                if new == 3 { tabBeforeCoach = old }
+                // Coach takes the bar away while it shows; make sure it is back everywhere else.
+                if old == 3 { TBTabBarVisibility.shared.show("coach") }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !keyboardUp && !TBTabBarVisibility.shared.hidden {

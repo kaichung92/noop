@@ -9,7 +9,7 @@ struct TBTodayShortcuts: View {
 
     var body: some View {
         if let app = AppModel.shared {
-            TBEnergyTile(repo: app.repo, profile: app.profile, surfaceOpacity: surfaceOpacity)
+            TBTodayCaloriesCard(repo: app.repo, profile: app.profile, surfaceOpacity: surfaceOpacity)
         }
     }
 }
