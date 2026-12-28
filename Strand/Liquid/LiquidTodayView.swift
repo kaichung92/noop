@@ -157,6 +157,15 @@ struct LiquidTodayView: View {
     /// Flips true once the first load() completes. Until then the hero gauges + sky render STATIC so the
     /// launch data-churn (refresh publish + BLE/HR notifies) isn't fighting 4 live canvases + CoreMotion.
     @State private var dataLoaded = false
+    /// Whether the sky and the three scores may move yet. Fork: on iPhone they start as soon as there is a score to
+    /// show; the full load behind `dataLoaded` can take many seconds with a long history, and held the page still.
+    private var moves: Bool {
+        #if os(iOS)
+        return dataLoaded || chargeDisplay.pct != nil
+        #else
+        return dataLoaded
+        #endif
+    }
 
     // Custom liquid pull-to-refresh: a vessel that FILLS as you drag, releases into a refresh (replaces
     // the system spinner). Driven by the scroll's top overscroll offset.
@@ -469,7 +478,7 @@ struct LiquidTodayView: View {
                     // "Sky behind cards" (opt-in): fill the whole backdrop with a softer settle so the sky
                     // reads under every card, instead of the default 340 top band that dissolves to canvas.
                     Group {
-                        if poseStill || !dataLoaded { LiquidSkyStatic(hour: liveHour, settleStrength: skyBehindCards ? 0.78 : 1) }
+                        if poseStill || !moves { LiquidSkyStatic(hour: liveHour, settleStrength: skyBehindCards ? 0.78 : 1) }
                         else { LiquidSky(hour: liveHour, settleStrength: skyBehindCards ? 0.78 : 1) }
                     }
                     .frame(maxWidth: .infinity)
@@ -747,7 +756,7 @@ struct LiquidTodayView: View {
                             route: .metric(HeroRingMetric.effort), explain: { guideSection = .effort }),
             rest: TBScore(label: String(localized: "Rest"), value: restScore, tint: StrandPalette.restColor,
                           route: .metric(HeroRingMetric.rest), explain: { guideSection = .rest }),
-            chargeNote: chargeNote, source: heroSourceLabel, animated: dataLoaded)
+            chargeNote: chargeNote, source: heroSourceLabel, animated: moves)
     }
 
     /// What Charge stands on, where that needs saying. A complete score says nothing: "Solid" under a low

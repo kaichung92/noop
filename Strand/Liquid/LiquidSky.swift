@@ -186,9 +186,8 @@ struct LiquidSky: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var motion = NoopMotionState.shared
     #if os(iOS)
-    /// Fork: when the dust started to rise, and whether the page is on screen (it holds still behind another tab).
+    /// Fork: when the dust started to rise.
     @State private var began = liquidSeconds(Date())
-    @State private var onScreen = true
     #endif
 
     var body: some View {
@@ -207,15 +206,13 @@ struct LiquidSky: View {
             }
         } else {
             #if os(iOS)
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { tl in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
                 let now = liquidSeconds(tl.date)
                 let h = hour ?? liveHour()
                 Canvas { ctx, size in
                     render(ctx, size, hour: h, now: now, settle: settle, light: !dark, rising: max(0, now - began))
                 }
             }
-            .onAppear { onScreen = true }
-            .onDisappear { onScreen = false }
             #else
             TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { tl in
                 let now = liquidSeconds(tl.date)
