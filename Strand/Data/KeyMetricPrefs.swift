@@ -76,7 +76,12 @@ enum KeyMetricPrefs {
     /// ONLY the enabled tiles in their saved order — the editor pairs it with the disabled remainder.
     static func decodeEnabled(_ raw: String) -> [KeyMetric] {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        #if os(iOS)
+        // Fork: the iPhone's Today opens with a short list; the rest are one tap away under Edit.
+        guard !trimmed.isEmpty else { return [.hrv, .restingHr, .weight] }
+        #else
         guard !trimmed.isEmpty else { return KeyMetric.defaultOrder }
+        #endif
         var seen = Set<KeyMetric>()
         var result: [KeyMetric] = []
         for token in trimmed.split(separator: ",") {

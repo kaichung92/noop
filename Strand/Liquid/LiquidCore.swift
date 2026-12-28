@@ -72,6 +72,13 @@ final class LiquidMotion {
     /// on Mac Catalyst / simulator it simply stays flat, which reads fine.
     private(set) var tilt: Double = 0
 
+    #if os(iOS)
+    /// Fork: how far the phone leans to its side on the screen's own plane, in radians (right edge down is
+    /// positive), smoothed. `tilt` follows the attitude's roll, which overstates a lean the more upright the
+    /// phone is held; the round vessels on Today keep a flat surface level, so they need the true angle.
+    private(set) var lean: Double = 0
+    #endif
+
     #if os(iOS)   // CMMotionManager is iOS/Catalyst only; CoreMotion imports on macOS but the class is unavailable there
     private let manager = CMMotionManager()
     /// Device-motion callbacks land here, OFF the main thread, so 60Hz sensor updates don't contend with
@@ -149,6 +156,8 @@ final class LiquidMotion {
             let upright = LiquidMotion.uprightAttenuation(-m.gravity.y)
             let raw = max(-0.62, min(0.62, m.attitude.roll)) * upright
             self.tilt += (raw - self.tilt) * 0.18   // light smoothing
+            let side = max(-0.62, min(0.62, atan2(m.gravity.x, -m.gravity.y))) * upright
+            self.lean += (side - self.lean) * 0.18
         }
         #endif
     }
@@ -178,6 +187,9 @@ final class LiquidMotion {
         started = false
         #if os(iOS) && !targetEnvironment(macCatalyst)
         manager.stopDeviceMotionUpdates()
+        #endif
+        #if os(iOS)
+        lean = 0
         #endif
         tilt = 0
     }

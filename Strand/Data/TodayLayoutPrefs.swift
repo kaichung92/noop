@@ -43,7 +43,12 @@ enum TodaySection: String, CaseIterable, Identifiable {
     /// The section's display label in the Arrange sheet — matches the Android `TodaySection.title`.
     var title: String {
         switch self {
+        #if os(iOS)
+        // Fork: the rings bring the day's calories, workout and small numbers with them.
+        case .hero:           return "Rings, Calories, Workout"
+        #else
         case .hero:           return String(localized: "Charge / Effort / Rest")
+        #endif
         case .liveSession:    return String(localized: "Start session")
         case .synthesis:      return String(localized: "Synthesis")
         case .keyMetrics:     return String(localized: "Key Metrics")

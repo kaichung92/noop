@@ -21,7 +21,10 @@ struct BackupSyncView: View {
 
     // Restore-from-folder flow (must-fix #1 + #2): a sheet lists the folder's snapshots; choosing one
     // arms a destructive confirmation; only confirming runs the overwrite.
-    @State private var showRestoreSheet = false
+    /// The restore list to show. Presenting from an item (not a Bool beside a separate array) means the
+    /// sheet always gets the list it was opened with: a Bool-presented sheet captured `snapshots` before
+    /// SwiftUI tracked it, so the first open after launch showed an empty "Choose a backup".
+    @State private var restoreList: RestoreList?
     @State private var snapshots: [FolderBackup.Snapshot] = []
     @State private var pendingRestore: FolderBackup.Snapshot?
     @State private var confirmRestore = false
@@ -42,9 +45,9 @@ struct BackupSyncView: View {
             Button("OK", role: .cancel) {}
         } message: { Text(alertMessage) }
         // Pick which snapshot to restore - the folder's own snapshots, newest first (must-fix #1).
-        .sheet(isPresented: $showRestoreSheet) {
-            RestorePickerSheet(snapshots: snapshots) { chosen in
-                showRestoreSheet = false
+        .sheet(item: $restoreList) { list in
+            RestorePickerSheet(snapshots: list.snapshots) { chosen in
+                restoreList = nil
                 pendingRestore = chosen
                 if chosen != nil { confirmRestore = true }
             }
@@ -251,7 +254,7 @@ struct BackupSyncView: View {
             alertMessage = String(localized: "There are no NOOP backups in your folder yet. Use Back up now first.")
             showAlert = true
         } else {
-            showRestoreSheet = true
+            restoreList = RestoreList(snapshots: snapshots)
         }
     }
 
@@ -307,6 +310,12 @@ struct BackupSyncView: View {
 /// The snapshot chooser shown before a restore (must-fix #1: pick from the folder, newest first).
 /// Reports the chosen snapshot (or nil if dismissed) back to the host, which then arms the destructive
 /// confirmation.
+/// One opening of the restore list, with the backups found at that moment.
+private struct RestoreList: Identifiable {
+    let id = UUID()
+    let snapshots: [FolderBackup.Snapshot]
+}
+
 private struct RestorePickerSheet: View {
     let snapshots: [FolderBackup.Snapshot]
     let onChoose: (FolderBackup.Snapshot?) -> Void

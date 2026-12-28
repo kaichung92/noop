@@ -271,6 +271,13 @@ enum DataBackup {
             defer { try? fm.removeItem(at: tmpJSON) }
             try archive.addEntry(with: BackupSettings.entryName, fileURL: tmpJSON, compressionMethod: .deflate)
         }
+        // Fork: app-layer extras (iOS Toolbox data), each as its own `extra-<name>` entry.
+        for (name, data) in BackupExtras.export() {
+            let tmp = NoopScratch.file("extra-\(UUID().uuidString).json")
+            try data.write(to: tmp)
+            defer { try? fm.removeItem(at: tmp) }
+            try archive.addEntry(with: BackupExtras.prefix + name, fileURL: tmp, compressionMethod: .deflate)
+        }
         // #1410: manifest LAST (after the DB + optional settings) and ALWAYS written — even a legacy
         // nil-settings backup states which build produced it.
         let tmpManifest = NoopScratch.file("manifest-\(UUID().uuidString).json")
@@ -567,6 +574,17 @@ enum DataBackup {
                     }
                 }
             }
+            // Fork: hand the backup's app-layer extras (iOS Toolbox data) back, after the DB swap landed.
+            if let extractedDir,
+               let names = try? FileManager.default.contentsOfDirectory(atPath: extractedDir.path) {
+                var extras: [String: Data] = [:]
+                for file in names where file.hasPrefix(BackupExtras.prefix) {
+                    if let data = try? Data(contentsOf: extractedDir.appendingPathComponent(file)) {
+                        extras[String(file.dropFirst(BackupExtras.prefix.count))] = data
+                    }
+                }
+                if !extras.isEmpty { BackupExtras.restore(extras) }
+            }
             // #57 debug: record when a restore swapped the DB, so the export can correlate a restore with a
             // later write stall (a restore not followed by a relaunch is the #57 failure).
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "backup.lastRestoreAt")
@@ -685,6 +703,8 @@ enum DataBackup {
                 limit = allowOversize ? Int64.max : maxBackupSQLiteBytes
             case BackupSettings.entryName:
                 limit = maxBackupSettingsBytes
+            case _ where name.hasPrefix(BackupExtras.prefix):
+                limit = BackupExtras.maxEntryBytes
             default:
                 continue
             }
