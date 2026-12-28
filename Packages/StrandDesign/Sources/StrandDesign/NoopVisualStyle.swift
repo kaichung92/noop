@@ -42,6 +42,23 @@ public enum NoopVisualStyle {
     public static let mintDeep = Color(light: "#0D765C", dark: "#13A982")
     public static let mintGlow = Color(light: "#38C99E", dark: "#54E6BD")
 
+    // Fork: the iPhone's Today tab, a cool grey beside the plum of the other tabs.
+    public static let todayTop = Color(light: "#E6EBEF", dark: "#2D343B")
+    public static let todayMiddle = Color(light: "#F0F2F4", dark: "#1D2126")
+    public static let todayBottom = Color(light: "#F3F4F6", dark: "#15181B")
+    public static let todayCard = Color(light: "#FFFFFF", dark: "#2A2F34")
+    public static let todayInset = Color(light: "#E6E9EC", dark: "#FFFFFF17")
+    public static let todayText = Color(light: "#17181C", dark: "#F5F6F7")
+    public static let todayMuted = Color(light: "#555861", dark: "#AEB5BC")
+    /// The filled button on that page, and the text on it.
+    public static let todayButton = Color(light: "#17181C", dark: "#F5F6F7")
+    public static let todayOnButton = Color(light: "#FFFFFF", dark: "#15181B")
+    /// Rest's ring, bluer than `restColor` so the three rings stay apart on grey.
+    public static let todayRest = Color(light: "#4F86BE", dark: "#8DB6E0")
+    /// A workout, wherever one is picked or counted, and the text on it.
+    public static let workout = Color(light: "#E9803B", dark: "#F08A4B")
+    public static let onWorkout = Color(light: "#1B1512", dark: "#1B1512")
+
     public static let cardRadius: CGFloat = 22
     public static let compactRadius: CGFloat = 16
     public static let pillRadius: CGFloat = 999
@@ -51,6 +68,21 @@ public enum NoopVisualStyle {
     public static let sectionGap: CGFloat = 26
 }
 
+#if os(iOS)
+private struct NoopPanelFillKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+public extension EnvironmentValues {
+    /// Fork: what the panels inside are filled with, in place of the app's own surface. Today sets it, so
+    /// the cards it shares with other tabs match its grey.
+    var noopPanelFill: Color? {
+        get { self[NoopPanelFillKey.self] }
+        set { self[NoopPanelFillKey.self] = newValue }
+    }
+}
+#endif
+
 /// Shared card/panel treatment: a solid surface on iOS (where `tint` is not drawn), gradient and soft elevation elsewhere.
 /// `tint` is intentionally faint so metric identity never turns the whole card into a coloured tile.
 public struct NoopPanelSurface: View {
@@ -58,7 +90,9 @@ public struct NoopPanelSurface: View {
     public var cornerRadius: CGFloat
     public var elevated: Bool
     public var surfaceOpacity: Double
-    #if !os(iOS)
+    #if os(iOS)
+    @Environment(\.noopPanelFill) private var fill
+    #else
     @Environment(\.colorScheme) private var scheme
     #endif
 
@@ -82,7 +116,7 @@ public struct NoopPanelSurface: View {
         // This changes decorative depth only; card geometry and the design-system colors stay the same.
         // Fork: cards carry no outline; only a raised panel, which floats over content, keeps a faint one.
         shape
-            .fill(NoopVisualStyle.surface)
+            .fill(fill ?? NoopVisualStyle.surface)
             .overlay(shape.strokeBorder(
                 elevated ? NoopVisualStyle.floatingRim : NoopVisualStyle.cardRim,
                 lineWidth: 0.8

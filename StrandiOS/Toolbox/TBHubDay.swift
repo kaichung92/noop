@@ -69,7 +69,7 @@ struct TBHubWorkout {
         guard day.isToday, day.clock != day.key else { return day.key }
         let logs = gym.workouts[day.clock] ?? []
         let begun = logs.contains(where: \.hasData) || TBSessionTimer.running(day.clock)
-            || (!logs.isEmpty && gym.planLastDayKey == day.clock)
+            || (!logs.isEmpty && gym.planTurns.picks[day.clock] != nil)
         return begun ? day.clock : day.key
     }
 
@@ -101,6 +101,8 @@ struct TBHubGymCard: View {
     /// This card's button is the next thing to do today.
     let isNext: Bool
     @State private var gym = TBGymStore.shared
+    /// The plan day tapped, by name; nil is the one that's next.
+    @State private var picked: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -112,19 +114,40 @@ struct TBHubGymCard: View {
                 }
                 actions
             }
+            picker
             if let exercises {
                 Text(exercises).font(.system(size: 12)).foregroundColor(.tbMuted)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
         }
         .tbHubCard(outlined: workout.running && workout.state == .inProgress)
+        .onChange(of: gym.nextPlanDay) { _, _ in picked = nil }
+        .onChange(of: day.key) { _, _ in picked = nil }
+    }
+
+    /// Every day of the plan, to change what Start starts, or what is already on the log with nothing done.
+    @ViewBuilder
+    private var picker: some View {
+        switch workout.state {
+        case .next(let next):
+            TBPlanDayPicker(selected: chosen(next)) { picked = gym.planDay(at: $0)?.name }.padding(.vertical, 3)
+        case .planned where gym.activePlan?.days.isEmpty == false && !day.isPast:
+            TBPlanDayPicker(selected: gym.planDayIndex(covering: Set(workout.logs.map(\.name))), pick: change)
+                .padding(.vertical, 3)
+        default: EmptyView()
+        }
+    }
+
+    /// The plan day Start starts: the one tapped, else the one that's next.
+    private func chosen(_ next: Int) -> Int {
+        gym.activePlan?.days.firstIndex { $0.name == picked } ?? next
     }
 
     // ── What it says ──
 
-    /// The plan day up next, or the one that was planned.
+    /// The plan day up next (or tapped), or the one that was planned.
     private var planDay: TBPlanDay? {
-        if case .next(let i) = workout.state { return gym.planDay(at: i) }
+        if case .next(let i) = workout.state { return gym.planDay(at: chosen(i)) }
         return workout.state == .planned ? gym.planDay(workout.logs) : nil
     }
 
@@ -178,7 +201,7 @@ struct TBHubGymCard: View {
     /// "27 sets · about 1 h"
     private var ahead: String {
         // A workout put together by hand matches no plan day: read it as one.
-        let day = planDay ?? TBPlanDay(name: "", items: workout.logs.map { TBPlanItem(name: $0.name, target: $0.target ?? 3) })
+        let day = planDay ?? TBPlanDay(name: "", items: workout.logs.map(gym.planItem))
         let sets = day.items.filter { !gym.exercise($0.name).isCardio }.reduce(0) { $0 + $1.target }
         let minutes = gym.usualMinutes(day)
         return [sets > 0 ? "\(sets) set\(sets == 1 ? "" : "s")" : nil,
@@ -223,19 +246,17 @@ struct TBHubGymCard: View {
             Button("Continue", action: openLog).buttonStyle(TBHubButtonStyle(prominent: isNext))
         case .planned:
             more {
-                if gym.activePlan != nil { Menu("Change workout") { planDays(change) } }
                 copies
                 Button("Remove", systemImage: "trash", role: .destructive) { gym.clearWorkout(on: logDate) }
             }
             Button(day.isToday ? "Start" : "Open", action: openLog).buttonStyle(TBHubButtonStyle(prominent: isNext))
         case .next(let next):
             more {
-                Button("Skip \(planDay?.name ?? "")", systemImage: "forward.end") { gym.skipPlanDay() }
-                Menu { planDays(start) } label: { Label("Pick day", systemImage: "list.bullet") }
+                Button("Skip \(gym.planDay(at: next)?.name ?? "")", systemImage: "forward.end") { gym.skipPlanDay() }
                 Button("Rest today", systemImage: "bed.double") { TBDayTypeStore.shared.assignments[day.key] = .rest }
                 Button("Blank workout", systemImage: "square.dashed", action: openLog)
             }
-            Button("Start") { start(next) }.buttonStyle(TBHubButtonStyle(prominent: isNext))
+            Button("Start") { start(chosen(next)) }.buttonStyle(TBHubButtonStyle(prominent: isNext))
         case .rest where day.isToday:
             Button("Train anyway") { TBDayTypeStore.shared.trainAnyway(on: day.key) }.buttonStyle(TBHubButtonStyle())
         case .rest, .empty: add(addTitle)
@@ -321,7 +342,6 @@ struct TBHubGymCard: View {
 
     /// Swaps the workout planned for the day.
     private func change(to index: Int) {
-        gym.clearWorkout(on: logDate)
         gym.startPlanDay(index, on: logDate, advance: day.isToday)
     }
 

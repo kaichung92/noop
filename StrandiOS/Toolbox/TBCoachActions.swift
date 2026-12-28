@@ -107,7 +107,7 @@ enum TBCoachActions {
     the plan's days. A built-in plan is saved as an edited copy of the user's own.
     - set_active_plan: {"plan": title}, or {"plan": "none"} to stop following a plan.
     - start_plan_day: {"plan_day": day name or number (1 is the first)} loads that day of the active \
-    plan into today's workout; leave plan_day out for the next day in order.
+    plan into today's workout; leave plan_day out for the one not done for longest.
     - delete_plan: {"plan": title}; the user's own plans only.
     - set_weekly_target: {"sessions": number} gym sessions a week to aim for.
 
@@ -1141,7 +1141,6 @@ struct TBCoachAction: Decodable {
             if days != nil { plan.days = planDays(gym: gym) }
             if let i = gym.customPlans.firstIndex(where: { $0.id == old.id }) {
                 gym.customPlans[i] = plan
-                if gym.activePlanID == plan.id, gym.planLastDay >= plan.days.count { gym.planLastDay = -1 }
             } else {
                 // A built-in plan: saved as the user's own copy, which takes over if the original was active.
                 plan.id = "custom-\(UUID().uuidString)"
@@ -1294,13 +1293,11 @@ struct TBCoachAction: Decodable {
     /// The plans, which one is active and where it is up to, and the exercise library (plans can add to it).
     @MainActor static func gymPlansSnapshot() -> () -> Void {
         let gym = TBGymStore.shared
-        let plans = gym.customPlans, active = gym.activePlanID, last = gym.planLastDay, library = gym.customExercises
-        let lastKey = gym.planLastDayKey
+        let plans = gym.customPlans, active = gym.activePlanID, turns = gym.planTurns, library = gym.customExercises
         return {
             gym.customPlans = plans
             gym.activePlanID = active
-            gym.planLastDay = last
-            gym.planLastDayKey = lastKey
+            gym.planTurns = turns
             gym.customExercises = library
         }
     }

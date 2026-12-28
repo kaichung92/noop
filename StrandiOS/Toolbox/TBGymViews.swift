@@ -96,6 +96,8 @@ struct TBGymView: View {
     @State private var setEdit: TBSetEdit?
     @State private var cardioEdit: TBSetEdit?
     @State private var progressFor: String?
+    /// The plan day tapped on an empty day, by name; nil is the one that's next.
+    @State private var picked: String?
     @State private var confirmFinish = false
     @State private var savingPlan = false
     @State private var planName = ""
@@ -119,6 +121,7 @@ struct TBGymView: View {
         let current = self.current
         List {
             VStack(spacing: 4) {
+                if !logs.isEmpty { workoutName.padding(.bottom, 6) }
                 TBDayNav(day: $day)
                 Text(summary).font(.caption).monospacedDigit().foregroundColor(.tbMuted)
             }
@@ -301,6 +304,41 @@ struct TBGymView: View {
             } label: { Label("Remove", systemImage: "trash") }
             Button { progressFor = l.name } label: { Label("Progress", systemImage: "chart.line.uptrend.xyaxis") }
                 .tint(.tbGold)
+        }
+    }
+
+    /// The workout's name over the log. With a plan it opens the plan's days, to change to another one: what is
+    /// logged stays, the rest makes way.
+    @ViewBuilder
+    private var workoutName: some View {
+        let name = Text(gym.workoutTitle(logs)).font(.system(size: 24, weight: .bold)).foregroundColor(.tbText)
+            .lineLimit(1).minimumScaleFactor(0.7)
+        if let plan = gym.activePlan, !plan.days.isEmpty {
+            let on = gym.planDayIndex(covering: Set(logs.map(\.name)))
+            Menu {
+                ForEach(Array(plan.days.enumerated()), id: \.offset) { i, d in
+                    Button { startDay(i) } label: {
+                        Text(d.name)
+                        Text(gym.planDayNote(i))
+                        if i == on { Image(systemName: "checkmark") }
+                    }
+                }
+                Button("Empty workout", systemImage: "square.dashed") {
+                    gym.dropPlanned(on: day)
+                    loadDay()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    name
+                    Image(systemName: "chevron.down").font(.system(size: 15, weight: .semibold)).foregroundColor(.tbMuted)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Changes the workout")
+        } else {
+            name.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
     }
 
@@ -652,35 +690,18 @@ struct TBGymView: View {
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.tbProteinC.opacity(0.5), lineWidth: 1))
     }
 
-    /// On an empty day: the next day of your plan, ready to start, or a way to pick one.
+    /// On an empty day: every day of your plan with the next one picked, or a way to choose a plan.
     @ViewBuilder
     private var planCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let plan = gym.activePlan, !plan.days.isEmpty {
-                let i = gym.nextPlanDay
-                let d = plan.days[i]
-                tbCaps("Next in \(plan.title)")
-                Text(d.name).font(.system(size: 20, weight: .bold)).foregroundColor(.tbGold).padding(.top, 3)
-                Text(d.items.map { "\($0.name) " + (gym.exercise($0.name).isCardio ? "\($0.target) min" : "\($0.target)×") }
-                        .joined(separator: " · "))
-                    .font(.caption).foregroundColor(.tbMuted).lineSpacing(2).padding(.top, 4)
-                HStack(spacing: 8) {
-                    Button { startDay(i) } label: { Text("Start \(d.name)").lineLimit(1).frame(maxWidth: .infinity) }
-                        .buttonStyle(TBPillButtonStyle(prominent: true))
-                    if plan.days.count > 1 {
-                        Menu {
-                            ForEach(Array(plan.days.enumerated()), id: \.offset) { j, day in
-                                Button(day.name) { startDay(j) }
-                            }
-                        } label: {
-                            Text("Other day").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.tbText)
-                                .padding(.horizontal, 16).padding(.vertical, 11)
-                                .background(Capsule().fill(Color.tbCardAlt))
-                                .overlay(Capsule().strokeBorder(Color.tbStroke, lineWidth: 0.5))
-                        }
-                    }
-                }
-                .padding(.top, 12)
+                let i = plan.days.firstIndex { $0.name == picked } ?? gym.nextPlanDay
+                tbCaps(plan.title)
+                TBPlanDayPicker(selected: i) { picked = plan.days[$0].name }.padding(.top, 8)
+                TBPlanDayLines(day: plan.days[i]).padding(.top, 12)
+                Button { startDay(i) } label: { Text("Start \(plan.days[i].name)").lineLimit(1).frame(maxWidth: .infinity) }
+                    .buttonStyle(TBPillButtonStyle(prominent: true))
+                    .padding(.top, 12)
                 HStack {
                     Button("Change plan") { sheet = .plans }
                     Spacer()
@@ -791,7 +812,8 @@ struct TBGymView: View {
 
     /// Loads a plan day. The session clock starts with the first logged set, not here.
     private func startDay(_ i: Int) {
-        gym.startPlanDay(i, on: day)
+        gym.startPlanDay(i, on: day, advance: dayKey <= TBGymStore.key(Date()))
+        picked = nil
         loadDay()
     }
 

@@ -13,6 +13,8 @@ struct TBWorkoutsHomeView: View {
     /// Bumped on coming back from the log, so state kept outside the store (what was moved past, the
     /// session) is read again.
     @State private var refresh = 0
+    /// The plan day tapped on today's card, by name; nil is the one that's next.
+    @State private var picked: String?
     /// The day opened under the week strip (its key), nil when none is.
     @State private var weekDay: String?
 
@@ -94,6 +96,10 @@ struct TBWorkoutsHomeView: View {
                     Button("Continue") { openDay = Date() }
                         .buttonStyle(TBPillButtonStyle(prominent: true, compact: true))
                 }
+                if sets == 0, gym.activePlan?.days.isEmpty == false, !logs.contains(where: \.hasData) {
+                    TBPlanDayPicker(selected: gym.planDayIndex(covering: Set(logs.map(\.name)))) { gym.startPlanDay($0, on: Date()) }
+                        .padding(.top, 6)
+                }
             } else if restingToday {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -124,34 +130,25 @@ struct TBWorkoutsHomeView: View {
                 }
             } else if let plan = gym.activePlan, !plan.days.isEmpty {
                 let next = gym.nextPlanDay
-                let d = plan.days[next]
+                let chosen = plan.days.firstIndex { $0.name == picked } ?? next
+                let d = plan.days[chosen]
                 HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Next: \(d.name)").font(.system(size: 18, weight: .bold)).foregroundColor(.tbText).lineLimit(1)
-                        Text(d.items.map(\.name).joined(separator: " · ")).font(.caption).foregroundColor(.tbMuted).lineLimit(2)
-                        if let last = lastDoneText(plan) {
-                            Text(last).font(.caption).foregroundColor(.tbProteinC).padding(.top, 2)
-                        }
-                    }
+                    Text(d.name).font(.system(size: 18, weight: .bold)).foregroundColor(.tbText).lineLimit(1)
                     Spacer(minLength: 8)
                     Button("Start") {
                         // The session clock starts with the first logged set, not here.
-                        gym.startPlanDay(next, on: Date())
+                        gym.startPlanDay(chosen, on: Date())
+                        picked = nil
                         openDay = Date()
                     }
                     .buttonStyle(TBPillButtonStyle(prominent: true, compact: true))
                 }
+                TBPlanDayPicker(selected: chosen) { picked = plan.days[$0].name }.padding(.top, 6)
+                Text(d.items.map(\.name).joined(separator: " · ")).font(.caption).foregroundColor(.tbMuted).lineLimit(2)
+                    .padding(.top, 4)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        Button { gym.skipPlanDay() } label: { Label("Skip", systemImage: "forward.end") }
-                        Menu {
-                            ForEach(Array(plan.days.enumerated()), id: \.offset) { i, day in
-                                Button { gym.startPlanDay(i, on: Date()); openDay = Date() } label: {
-                                    Label(day.name, systemImage: i == next ? "arrow.right.circle" : "circle")
-                                }
-                            }
-                        } label: { Label("Pick day", systemImage: "list.bullet") }
-                        .menuStyle(.button)
+                        Button { gym.skipPlanDay(); picked = nil } label: { Label("Skip \(plan.days[next].name)", systemImage: "forward.end") }
                         Button { TBDayTypeStore.shared.assignments[todayKey] = .rest } label: { Label("Rest today", systemImage: "bed.double") }
                         Button { openDay = Date() } label: { Label("Blank", systemImage: "plus") }
                     }
@@ -182,17 +179,6 @@ struct TBWorkoutsHomeView: View {
     /// the same type the week strip shows for it.
     private var restingToday: Bool {
         TBDayTypeStore.shared.isGymRestDay(todayKey)
-    }
-
-    /// "Legs & Abs done yesterday": the plan day the next one follows, when it was trained (not skipped).
-    private func lastDoneText(_ plan: TBWorkoutPlan) -> String? {
-        guard let logged = gym.lastLoggedPlanDay(before: todayKey), let key = logged.key,
-              key >= (gym.planLastDayKey ?? ""), plan.days.indices.contains(logged.index),
-              let date = TBGymStore.dayFormat.date(from: key) else { return nil }
-        let cal = Calendar.current
-        let ago = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: Date())).day ?? 0
-        let when = ago == 1 ? "yesterday" : "\(date.formatted(.dateTime.weekday(.wide)))"
-        return "\(plan.days[logged.index].name) done \(when) ✓"
     }
 
     // MARK: This week
@@ -388,7 +374,6 @@ struct TBWorkoutsHomeView: View {
             if let plan = gym.activePlan {
                 ForEach(Array(plan.days.enumerated()), id: \.offset) { i, day in
                     Button(day.name) {
-                        if replacing { gym.clearWorkout(on: d) }
                         // Only today's start moves the plan on; a day planned ahead moves it once trained.
                         gym.startPlanDay(i, on: d, advance: k == todayKey)
                     }

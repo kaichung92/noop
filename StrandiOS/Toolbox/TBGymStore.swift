@@ -395,10 +395,8 @@ final class TBGymStore {
     var customExercises: [TBExerciseDef] = [] { didSet { save() } }
     var workouts: [String: [TBExerciseLog]] = [:] { didSet { save(); TBWorkoutActivity.post() } }
     var activePlanID: String? = nil { didSet { save() } }
-    var planLastDay: Int = -1 { didSet { save() } }
-    /// The day `planLastDay` was set by Start, Skip or picking a day. A plan day logged on a later day
-    /// (by hand, or through Coach) moves the plan on from there instead.
-    var planLastDayKey: String? = nil { didSet { save() } }
+    /// What decides which plan day is next, beside the workouts themselves (TBPlanTurns.swift).
+    var planTurns = TBPlanTurns() { didSet { save() } }
     /// Plans saved from a day's workout ("Save as plan").
     var customPlans: [TBWorkoutPlan] = [] { didSet { save() } }
 
@@ -408,6 +406,8 @@ final class TBGymStore {
         var exercises: [TBExerciseDef]?
         var workouts: [String: [TBExerciseLog]]?
         var activePlanID: String?
+        var planTurns: TBPlanTurns?
+        /// Where the plan was up to in files saved before `planTurns`: read once, never written.
         var planLastDay: Int?
         var planLastDayKey: String?
         var customPlans: [TBWorkoutPlan]?
@@ -439,17 +439,16 @@ final class TBGymStore {
             customExercises = s.exercises ?? []
             workouts = s.workouts ?? [:]
             activePlanID = s.activePlanID
-            planLastDay = s.planLastDay ?? -1
-            planLastDayKey = s.planLastDayKey
             customPlans = s.customPlans ?? []
+            planTurns = s.planTurns ?? turns(from: s.planLastDay ?? -1, on: s.planLastDayKey)
         }
         return true
     }
 
     private func save() {
         guard !loading else { return }
-        let s = Snapshot(exercises: customExercises, workouts: workouts, activePlanID: activePlanID, planLastDay: planLastDay,
-                         planLastDayKey: planLastDayKey, customPlans: customPlans.isEmpty ? nil : customPlans)
+        let s = Snapshot(exercises: customExercises, workouts: workouts, activePlanID: activePlanID, planTurns: planTurns,
+                         customPlans: customPlans.isEmpty ? nil : customPlans)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.fileURL, options: .atomic) }
     }
 
@@ -594,7 +593,6 @@ final class TBGymStore {
     func savePlanEdit(_ plan: TBWorkoutPlan, editing original: TBWorkoutPlan?) -> String {
         if let original, let i = customPlans.firstIndex(where: { $0.id == original.id }) {
             customPlans[i] = plan
-            if activePlanID == plan.id, planLastDay >= plan.days.count { planLastDay = -1 }
             return plan.id
         }
         var copy = plan
@@ -602,7 +600,8 @@ final class TBGymStore {
         copy.category = nil
         if original != nil, copy.level != "Coach" { copy.level = "Custom" }
         customPlans.append(copy)
-        if let original, activePlanID == original.id { startPlan(copy) }
+        // The copy carries on where the original was.
+        if let original, activePlanID == original.id { activePlanID = copy.id }
         return copy.id
     }
 
@@ -648,88 +647,13 @@ final class TBGymStore {
         if activePlanID == id { startPlan(nil) }
     }
 
-    /// The day of the active plan to do next.
-    var nextPlanDay: Int {
-        guard let plan = activePlan, !plan.days.isEmpty else { return 0 }
-        return (lastPlanDay.index + 1) % plan.days.count
-    }
-
-    /// The plan day done last: the one set by Start, Skip or picking a day, unless a later workout matches
-    /// a plan day, so a session logged by hand or through Coach moves the plan on too.
-    var lastPlanDay: (index: Int, key: String?) {
-        if let logged = lastLoggedPlanDay(before: Self.key(Date())), (logged.key ?? "") > (planLastDayKey ?? "") {
-            return logged
-        }
-        return (planLastDay, planLastDayKey)
-    }
-
     /// The plan day a workout was: the one whose exercises were done most, at least half of them.
     func planDayIndex(matching logs: [TBExerciseLog]) -> Int? {
         planDayIndex(covering: Set(logs.filter(\.hasData).map(\.name)))
     }
 
     /// The plan day most of whose exercises are in `names`, when at least half of them are.
-    func planDayIndex(covering names: Set<String>) -> Int? {
-        guard let plan = activePlan, !names.isEmpty else { return nil }
-        var best: (index: Int, share: Double)?
-        for (i, d) in plan.days.enumerated() where !d.items.isEmpty {
-            let share = Double(d.items.filter { names.contains($0.name) }.count) / Double(d.items.count)
-            if share >= 0.5, share > (best?.share ?? 0) { best = (i, share) }
-        }
-        return best?.index
-    }
-
-    /// The most recent workout in the two weeks before `todayKey` that matches a plan day.
-    func lastLoggedPlanDay(before todayKey: String) -> (index: Int, key: String?)? {
-        guard let today = Self.dayFormat.date(from: todayKey) else { return nil }
-        for back in 1...14 {
-            guard let d = Calendar.current.date(byAdding: .day, value: -back, to: today) else { continue }
-            let k = Self.key(d)
-            if let logs = workouts[k], let i = planDayIndex(matching: logs) { return (i, k) }
-        }
-        return nil
-    }
-
-    /// Moves the plan past its next day without training it.
-    func skipPlanDay() {
-        planLastDay = nextPlanDay
-        planLastDayKey = Self.key(Date())
-    }
-
-    /// Takes a workout with nothing logged off `day`. When starting it moved the plan on, its plan day is next
-    /// again.
-    func clearWorkout(on day: Date) {
-        let logs = workout(day)
-        if let plan = activePlan, planLastDayKey == Self.key(day), !logs.contains(where: \.hasData),
-           planDayIndex(covering: Set(logs.map(\.name))) == planLastDay,
-           let before = Calendar.current.date(byAdding: .day, value: -1, to: day) {
-            planLastDay = (planLastDay + plan.days.count - 1) % plan.days.count
-            // Dated the day before, so whatever is trained on the day after all moves the plan on by itself.
-            planLastDayKey = Self.key(before)
-        }
-        setWorkout([], on: day)
-    }
-
-    func startPlan(_ plan: TBWorkoutPlan?) {
-        activePlanID = plan?.id
-        planLastDay = -1
-        planLastDayKey = Self.key(Date())
-    }
-
-    /// Adds a plan day's exercises to `day`'s workout, with their targets, and moves the plan on (not when
-    /// `advance` is false: a workout planned ahead moves it on once it is trained, by matching).
-    func startPlanDay(_ index: Int, on day: Date, advance: Bool = true) {
-        guard let plan = activePlan, plan.days.indices.contains(index) else { return }
-        var logs = workout(day)
-        for item in plan.days[index].items {
-            if let i = logs.firstIndex(where: { $0.name == item.name }) { logs[i].target = item.target }
-            else { logs.append(TBExerciseLog(name: item.name, target: item.target)) }
-        }
-        setWorkout(logs, on: day)
-        guard advance else { return }
-        planLastDay = index
-        planLastDayKey = Self.key(day)
-    }
+    func planDayIndex(covering names: Set<String>) -> Int? { planDays(covering: names).first }
 
     // ── Progression ──
 
