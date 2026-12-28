@@ -150,6 +150,29 @@ func liquidStarPeakLift(hour: Double, light: Bool) -> Double {
 /// 03:00 (iPhone 17 Pro simulator): over 5 s of twinkling, 34 pixels of the upper sky changed, each by 1 level.
 let liquidStarMinLift = 2.0
 
+#if os(iOS)
+/// iPhone (fork): Today's stars as dust: they float up the page, sway a little and twinkle, and thin out
+/// towards the bottom, where the cards are. `t` is seconds since the sky appeared: at 0 each speck sits where the
+/// still sky draws it and looks the same, so nothing jumps when the movement starts.
+private func liquidDust(_ ctx: GraphicsContext, _ size: CGSize, stars: Double, t: Double) {
+    let w = size.width, h = size.height
+    guard w > 0, h > 0 else { return }
+    let arrive = min(1, t / 1.5)
+    for s in liquidStars {
+        let pace = 0.5 + (s.sp - 0.2) * 1.8
+        var y = (s.y * h - (5 + s.z * 11) * t).truncatingRemainder(dividingBy: h)
+        if y < 0 { y += h }
+        let x = s.x * w + (sin(t * 0.35 * pace + s.ph) - sin(s.ph)) * 9
+        let twinkle = 0.5 + 0.5 * sin(t * pace * 1.7 + s.ph)
+        let still = liquidStarOpacity(stars: stars, depth: s.z, twinkle: 0)
+        let o = lerp(still, (0.18 + 0.55 * twinkle) * max(0, 1 - y / (h * 0.86)), arrive)
+        if o < liquidStarMinOpacity { continue }
+        let d = lerp(0.6 + s.z * 0.8, 1.4 + s.z * 3.4, arrive)
+        ctx.fill(Path(ellipseIn: CGRect(x: x - d / 2, y: y - d / 2, width: d, height: d)), with: .color(.white.opacity(o)))
+    }
+}
+#endif
+
 struct LiquidSky: View {
     /// Hour of day 0...24. Defaults to live time when nil.
     var hour: Double?
@@ -162,6 +185,11 @@ struct LiquidSky: View {
     /// frame loop stand down from inside, so the gate travels with the view.
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var motion = NoopMotionState.shared
+    #if os(iOS)
+    /// Fork: when the dust started to rise, and whether the page is on screen (it holds still behind another tab).
+    @State private var began = liquidSeconds(Date())
+    @State private var onScreen = true
+    #endif
 
     var body: some View {
         // The sky must dissolve into the SAME canvas colour the body uses (theme-aware surfaceBase),
@@ -178,6 +206,17 @@ struct LiquidSky: View {
                 render(ctx, size, hour: h, now: 0, settle: settle, light: !dark)
             }
         } else {
+            #if os(iOS)
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { tl in
+                let now = liquidSeconds(tl.date)
+                let h = hour ?? liveHour()
+                Canvas { ctx, size in
+                    render(ctx, size, hour: h, now: now, settle: settle, light: !dark, rising: max(0, now - began))
+                }
+            }
+            .onAppear { onScreen = true }
+            .onDisappear { onScreen = false }
+            #else
             TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { tl in
                 let now = liquidSeconds(tl.date)
                 let h = hour ?? liveHour()
@@ -185,6 +224,7 @@ struct LiquidSky: View {
                     render(ctx, size, hour: h, now: now, settle: settle, light: !dark)
                 }
             }
+            #endif
         }
     }
 
@@ -207,17 +247,13 @@ struct LiquidSky: View {
     /// CPU-seconds a minute on Today at night. The still frame keeps drawing those stars, unmoving. Dark
     /// appearance is unchanged: there a drawable star always lifts its pixel more than that.
     static func pausesFrames(hour: Double, light: Bool, poseStill: Bool) -> Bool {
-        #if os(iOS)
-        // Fork: the plum sky has a few faint stars by day as well; they hold still until the evening, so the
-        // frame loop runs no longer than it did.
-        if !light, hour > 7, hour < 19 { return true }
-        #endif
+        // Fork: the iPhone's plum sky has stars at every hour, so its dust rises by day as well.
         return poseStill || !liquidSkyHasVisibleStars(liquidSkyAt(hour, light: light).stars)
             || liquidStarPeakLift(hour: hour, light: light) < liquidStarMinLift
     }
 
     private func render(_ base: GraphicsContext, _ size: CGSize, hour: Double, now: Double,
-                        settle: Color, light: Bool) {
+                        settle: Color, light: Bool, rising: Double? = nil) {
         let S = liquidSkyAt(hour, light: light)
         let w = size.width, h = size.height
         var ctx = base
@@ -237,7 +273,14 @@ struct LiquidSky: View {
                                            startPoint: CGPoint(x: 0, y: h * 0.55), endPoint: CGPoint(x: 0, y: h)))
         }
         // stars
-        if liquidSkyHasVisibleStars(S.stars) {
+        var drawStars = liquidSkyHasVisibleStars(S.stars)
+        #if os(iOS)
+        if let rising, drawStars {
+            liquidDust(ctx, size, stars: S.stars, t: rising)
+            drawStars = false
+        }
+        #endif
+        if drawStars {
             for s in liquidStars {
                 let tw = pow(max(0, sin(s.ph + now * s.sp)), 6)
                 let o = liquidStarOpacity(stars: S.stars, depth: s.z, twinkle: tw)

@@ -261,21 +261,27 @@ struct TBTodayHero: View {
     }
 }
 
-/// A round vessel that fills to its score, with the number over it.
+/// A round vessel that fills to its score, with the number over it. The liquid pours in, then stays level as the
+/// phone leans and sloshes a little when it stops. It holds still with Reduce Motion or Low Power Mode on, and
+/// while Today isn't on screen.
 private struct TBVessel: View {
     let score: TBScore
     let size: CGFloat
     let number: CGFloat
     let animated: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var motion = NoopMotionState.shared
     @State private var level = 0.0
+    @State private var liquid = LiquidSim(target: 0)
+    @State private var onScreen = false
+
+    private var moves: Bool { animated && !motion.poseStill(reduceMotion) }
 
     var body: some View {
         ZStack {
             Circle().fill(Color.black.opacity(0.2))
-            ZStack {
-                TBWave(level: level, flipped: true).fill(score.tint.opacity(0.35))
-                TBWave(level: level).fill(score.tint.opacity(0.62))
+            Group {
+                if moves { moving } else { still }
             }
             .clipShape(Circle())
             Group {
@@ -294,12 +300,42 @@ private struct TBVessel: View {
         .contentShape(Circle())
         .onAppear { fill() }
         .onChange(of: score.share) { _, _ in fill() }
-        .onChange(of: animated) { _, _ in fill() }
+        .onChange(of: moves) { _, _ in fill() }
     }
 
-    /// Fills once the day's data is in, then holds still.
+    private var still: some View {
+        ZStack {
+            TBWave(level: level, flipped: true).fill(score.tint.opacity(0.35))
+            TBWave(level: level).fill(score.tint.opacity(0.62))
+        }
+    }
+
+    private var moving: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { timeline in
+            let now = liquidSeconds(timeline.date)
+            Canvas { context, size in
+                liquid.step(now: now, tilt: LiquidMotion.shared.lean, target: score.share)
+                let swell = 0.028 + 0.1 * min(1, liquid.energy)
+                let back = TBLiquid(level: liquid.level, slope: liquid.ab, swell: swell * 1.15, phase: 1.9 - liquid.p1 * 0.7, ripple: liquid.p2 * 0.35)
+                let front = TBLiquid(level: liquid.level, slope: liquid.a, swell: swell, phase: liquid.p1 * 0.7, ripple: -liquid.p2 * 0.35)
+                context.fill(back.path(in: size), with: .color(score.tint.opacity(0.35)))
+                context.fill(front.path(in: size), with: .color(score.tint.opacity(0.62)))
+            }
+        }
+        .onAppear {
+            liquid.restartClock()
+            onScreen = true
+            LiquidMotion.shared.acquire()
+        }
+        .onDisappear {
+            onScreen = false
+            LiquidMotion.shared.release()
+        }
+    }
+
+    /// Counts the number up once the day's data is in.
     private func fill() {
-        if animated && !reduceMotion {
+        if moves {
             withAnimation(.easeOut(duration: 0.9)) { level = score.share }
         } else {
             level = score.share
@@ -307,7 +343,42 @@ private struct TBVessel: View {
     }
 }
 
-/// The liquid's surface: a shallow wave across the vessel at `level` (0 empty, 1 full).
+/// One layer of the moving liquid: two waves on a surface that slopes against the phone's lean.
+struct TBLiquid {
+    /// 0 empty, 1 full.
+    var level: Double
+    /// The surface's angle to the screen's horizontal, in radians.
+    var slope: Double
+    /// Wave height, as a share of the radius.
+    var swell: Double
+    var phase: Double
+    var ripple: Double
+
+    /// The surface's height from the top of the vessel at `x`, a share of the radius from its middle (-1...1).
+    func surface(at x: Double, radius: Double) -> Double {
+        let top = 2 * radius * (1 - min(max(level, 0), 1))
+        // Flat when full, so nothing shows over the top.
+        guard level < 0.995 else { return top }
+        return top + radius * (swell * sin(x * 2.5 + phase) + swell * 0.45 * sin(x * 4.6 + ripple) + tan(slope) * x)
+    }
+
+    func path(in size: CGSize) -> Path {
+        var p = Path()
+        guard level > 0.001, size.width > 0 else { return p }
+        let radius = Double(size.width) / 2
+        let steps = max(12, Int(size.width / 4))
+        p.move(to: CGPoint(x: 0, y: size.height))
+        for i in 0...steps {
+            let share = Double(i) / Double(steps)
+            p.addLine(to: CGPoint(x: share * Double(size.width), y: surface(at: share * 2 - 1, radius: radius)))
+        }
+        p.addLine(to: CGPoint(x: size.width, y: size.height))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// The liquid held still: a shallow wave across the vessel at `level` (0 empty, 1 full).
 private struct TBWave: Shape {
     var level: Double
     var flipped = false
