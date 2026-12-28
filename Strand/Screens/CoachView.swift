@@ -1059,7 +1059,24 @@ struct CoachView: View {
 final class CoachComposerDraft: ObservableObject {
     static let key = "coach.composerDraft"
     @Published var text: String = UserDefaults.standard.string(forKey: CoachComposerDraft.key) ?? "" {
-        didSet { if text != oldValue { UserDefaults.standard.set(text, forKey: CoachComposerDraft.key) } }
+        didSet { if text != oldValue { save() } }
+    }
+    private var pendingSave: Task<Void, Never>?
+
+    /// Saved once typing pauses: a UserDefaults write notifies every listener in the app, too much work to do
+    /// for each letter. Clearing it saves at once, so a sent message never comes back.
+    private func save() {
+        pendingSave?.cancel()
+        guard !text.isEmpty else {
+            UserDefaults.standard.set("", forKey: Self.key)
+            return
+        }
+        let text = text
+        pendingSave = Task {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            UserDefaults.standard.set(text, forKey: Self.key)
+        }
     }
 }
 
@@ -1067,10 +1084,13 @@ final class CoachComposerDraft: ObservableObject {
 /// voice partial) redraws this row only, not the transcript and suggestions above it.
 private struct CoachComposerBar: View {
     @EnvironmentObject var coach: AICoachEngine
-    @ObservedObject var draft: CoachComposerDraft
     #if os(iOS)
+    /// Not observed: only the text and Send follow it. Redrawing the whole row for each letter also rebuilt
+    /// the model menu, which holds the provider's full list, and typing lagged.
+    let draft: CoachComposerDraft
     @Binding var isFocused: Bool
     #else
+    @ObservedObject var draft: CoachComposerDraft
     var isFocused: FocusState<Bool>.Binding
     #endif
     let onSend: (String) -> Void
@@ -1085,9 +1105,9 @@ private struct CoachComposerBar: View {
     /// iPhone (fork): one rounded box: the message on top; the model, voice and Send in a row under it.
     var body: some View {
         VStack(spacing: 4) {
-            composerField
+            CoachComposerField(draft: draft, isFocused: $isFocused)
             HStack(spacing: 8) {
-                modelChip
+                CoachModelChip()
                 Spacer(minLength: 0)
                 if isFocused {
                     // While typing, a button puts the keyboard away.
@@ -1100,38 +1120,11 @@ private struct CoachComposerBar: View {
                     .accessibilityLabel("Hide keyboard")
                 }
                 micButton
-                sendButton
+                CoachSendButton(draft: draft, onSend: onSend)
             }
         }
         .padding(10)
         .background(NoopPanelSurface(cornerRadius: 28, elevated: true))
-    }
-
-    /// The model answering, one tap to change. Typing another model's name stays in Coach settings.
-    private var modelChip: some View {
-        Menu {
-            Picker("Model", selection: Binding(get: { coach.model }, set: { coach.model = $0 })) {
-                ForEach(modelChoices, id: \.self) { Text($0).tag($0) }
-            }
-        } label: {
-            Text(coach.model)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(StrandPalette.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, 14)
-                .frame(height: 38)
-                .frame(maxWidth: 190)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(StrandPalette.surfaceOverlay, in: Capsule())
-        }
-        .disabled(coach.sending)
-        .accessibilityLabel("Model: \(coach.model)")
-    }
-
-    /// The provider's models, with the one in use first when it was typed in by hand.
-    private var modelChoices: [String] {
-        coach.availableModels.contains(coach.model) ? coach.availableModels : [coach.model] + coach.availableModels
     }
 
     private func roundIcon(_ name: String, tint: Color = StrandPalette.textPrimary) -> some View {
@@ -1143,26 +1136,6 @@ private struct CoachComposerBar: View {
             .contentShape(Circle())
     }
 
-    private var sendButton: some View {
-        let ready = !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return Button {
-            onSend(draft.text)
-        } label: {
-            Group {
-                if coach.sending {
-                    ProgressView().controlSize(.small).tint(StrandPalette.textSecondary)
-                } else {
-                    Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold))
-                }
-            }
-            .frame(width: 38, height: 38)
-            .foregroundStyle(ready ? StrandPalette.surfaceBase : StrandPalette.textSecondary)
-            .background(ready ? StrandPalette.accent : StrandPalette.surfaceOverlay, in: Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(coach.sending || !ready)
-        .accessibilityLabel("Send")
-    }
     #else
     /// The input bar, a frosted overlay surface holding the field + Send, so the composer reads as a
     /// distinct docked surface above the canvas rather than two floating controls.
@@ -1200,27 +1173,7 @@ private struct CoachComposerBar: View {
     }
     #endif
 
-    #if os(iOS)
-    /// iPhone (fork): the message box grows from one line to five as you type, then scrolls inside, so
-    /// long text stays readable. A UIKit text view, because SwiftUI's growing field (`axis: .vertical`)
-    /// sometimes drew its text invisibly, leaving only the cursor. Return starts a new line; the arrow
-    /// sends.
-    private var composerField: some View {
-        CoachComposerTextView(text: $draft.text, focused: $isFocused)
-            .overlay(alignment: .topLeading) {
-                if draft.text.isEmpty {
-                    Text("Ask about your data")
-                        .font(StrandFont.body)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                        .padding(.horizontal, CoachComposerTextView.inset.left)
-                        .padding(.top, CoachComposerTextView.inset.top)
-                        .allowsHitTesting(false)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 38)
-            .accessibilityLabel("Question")
-    }
-    #else
+    #if os(macOS)
     private var composerRowAlignment: VerticalAlignment { .bottom }
 
     private var composerField: some View {
@@ -1305,6 +1258,92 @@ private struct CoachComposerBar: View {
     }
     #endif
 }
+
+#if os(iOS)
+/// iPhone (fork): the message box grows from one line to five as you type, then scrolls inside, so
+/// long text stays readable. A UIKit text view, because SwiftUI's growing field (`axis: .vertical`)
+/// sometimes drew its text invisibly, leaving only the cursor. Return starts a new line; the arrow
+/// sends.
+private struct CoachComposerField: View {
+    @ObservedObject var draft: CoachComposerDraft
+    @Binding var isFocused: Bool
+
+    var body: some View {
+        CoachComposerTextView(text: $draft.text, focused: $isFocused)
+            .overlay(alignment: .topLeading) {
+                if draft.text.isEmpty {
+                    Text("Ask about your data")
+                        .font(StrandFont.body)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .padding(.horizontal, CoachComposerTextView.inset.left)
+                        .padding(.top, CoachComposerTextView.inset.top)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .accessibilityLabel("Question")
+    }
+}
+
+/// iPhone (fork): the model answering, one tap to change. Typing another model's name stays in Coach settings.
+private struct CoachModelChip: View {
+    @EnvironmentObject var coach: AICoachEngine
+
+    var body: some View {
+        Menu {
+            Picker("Model", selection: Binding(get: { coach.model }, set: { coach.model = $0 })) {
+                ForEach(modelChoices, id: \.self) { Text($0).tag($0) }
+            }
+        } label: {
+            Text(coach.model)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(StrandPalette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 14)
+                .frame(height: 38)
+                .frame(maxWidth: 190)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(StrandPalette.surfaceOverlay, in: Capsule())
+        }
+        .disabled(coach.sending)
+        .accessibilityLabel("Model: \(coach.model)")
+    }
+
+    /// The provider's models, with the one in use first when it was typed in by hand.
+    private var modelChoices: [String] {
+        coach.availableModels.contains(coach.model) ? coach.availableModels : [coach.model] + coach.availableModels
+    }
+}
+
+/// iPhone (fork): Send, lit once there is something to send.
+private struct CoachSendButton: View {
+    @EnvironmentObject var coach: AICoachEngine
+    @ObservedObject var draft: CoachComposerDraft
+    let onSend: (String) -> Void
+
+    var body: some View {
+        let ready = !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Button {
+            onSend(draft.text)
+        } label: {
+            Group {
+                if coach.sending {
+                    ProgressView().controlSize(.small).tint(StrandPalette.textSecondary)
+                } else {
+                    Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold))
+                }
+            }
+            .frame(width: 38, height: 38)
+            .foregroundStyle(ready ? StrandPalette.surfaceBase : StrandPalette.textSecondary)
+            .background(ready ? StrandPalette.accent : StrandPalette.surfaceOverlay, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(coach.sending || !ready)
+        .accessibilityLabel("Send")
+    }
+}
+#endif
 
 /// K12: the token estimate under the composer, shown when the draft is non-empty. Its own view for the
 /// same reason as `CoachComposerBar`.
