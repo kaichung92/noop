@@ -37,17 +37,9 @@ scene() {
 }
 scene 01-today start 122414052026 -shot.hub NO
 scene 02-today-scrolled start 122414052026 -shot.hub NO -shot.bottom YES
-scene 03-hub start 122414052026
-scene 04-hub-done done 122421402026
 scene 05-body start 122414052026 -shot.hub NO -shot.body YES
 scene 06-coach start 122414052026 -shot.hub NO -shot.tab 3 -ai.dataConsent YES
 scene 07-coach-chat start 122414052026 -shot.hub NO -shot.tab 3 -shot.chat YES -ai.dataConsent YES
-scene 08-food start 122414052026 -shot.hub NO -shot.food YES
-scene 09-trends start 122414052026 -shot.hub NO -shot.tab 1
-scene 10-more start 122414052026 -shot.hub NO -shot.tab 4
-scene 11-month start 122414052026 -shot.month YES
-xcrun simctl ui "$UDID" appearance light; OPTS=(--demo-seed -theme.appearance light -shot.hub YES)
-scene 12-today-light start 122414052026 -shot.hub NO
 restore; trap - EXIT; date -u
 
 for f in shots/*.png; do

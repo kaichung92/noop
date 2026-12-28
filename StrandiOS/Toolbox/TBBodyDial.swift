@@ -79,8 +79,8 @@ struct TBBodyDial: View {
                 Spacer()
                 end("Goal", goal)
             }
-            .frame(width: 346)
-            .padding(.top, 186)
+            .frame(width: 372)
+            .padding(.top, 190)
         }
     }
 

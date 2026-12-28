@@ -58,7 +58,7 @@ struct TBCoachGlowButton: View {
                     .blur(radius: d * 0.12)
                     .scaleEffect(steady ? 1 : (breathe ? 1.08 : 0.8))
                     .opacity(steady ? 0.5 : (breathe ? 0.65 : 0.25))
-                TBCoachOrb(size: d * 0.72)
+                TBCoachOrb(size: d * 0.8)
             }
             .frame(width: d, height: d)
             .clipShape(Circle())

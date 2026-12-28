@@ -878,6 +878,9 @@ struct LiquidTodayView: View {
 
     private var yourCardsSection: some View {
         VStack(spacing: 8) {
+            #if os(iOS)
+            TBSectionTitle("Your cards", link: "Edit") { customizationDestination = .yourCards }
+            #else
             HStack {
                 Text("YOUR CARDS").font(StrandFont.overline).tracking(1.6)
                     .foregroundStyle(StrandPalette.textTertiary)
@@ -893,6 +896,7 @@ struct LiquidTodayView: View {
             }
             .padding(.horizontal, 2)
             .padding(.top, 4)
+            #endif
 
             // Data-driven off the SAME @AppStorage the CUSTOMISE editor writes, so add / remove /
             // reorder in Customise reflects on the home screen live. The hydration filter mirrors classic

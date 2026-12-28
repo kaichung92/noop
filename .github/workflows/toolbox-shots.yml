@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15]
+        runner: [macos-15]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     steps:
@@ -32,9 +32,3 @@ jobs:
           -derivedDataPath build/dd ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: Photograph the Toolbox
         run: bash .github/shots/shoot.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots-${{ matrix.runner }}
-          path: shots/
-          retention-days: 1
