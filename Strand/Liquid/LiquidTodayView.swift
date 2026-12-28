@@ -747,7 +747,14 @@ struct LiquidTodayView: View {
                             route: .metric(HeroRingMetric.effort), explain: { guideSection = .effort }),
             rest: TBScore(label: String(localized: "Rest"), value: restScore, tint: StrandPalette.restColor,
                           route: .metric(HeroRingMetric.rest), explain: { guideSection = .rest }),
-            chargeNote: chargeDisplay.stateLabel, source: heroSourceLabel, animated: dataLoaded)
+            chargeNote: chargeNote, source: heroSourceLabel, animated: dataLoaded)
+    }
+
+    /// What Charge stands on, where that needs saying. A complete score says nothing: "Solid" under a low
+    /// number read as praise for it.
+    private var chargeNote: String? {
+        if case .scored = chargeDisplay { return nil }
+        return chargeDisplay.stateLabel
     }
 
     private var adviceHeadline: String {

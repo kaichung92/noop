@@ -8,6 +8,8 @@ struct TBCoachOrb: View {
     var size: CGFloat
     /// Light spilling out around it.
     var glow: CGFloat = 0
+    /// How much darker it gets, in the middle and at the edge.
+    var shade: (middle: Double, edge: Double) = (0.18, 0.62)
 
     var body: some View {
         ZStack {
@@ -16,7 +18,7 @@ struct TBCoachOrb: View {
             }
             Circle().fill(StrandPalette.accent)
             // Darker towards the edge, so it reads as a ball and the sparkle stands out.
-            Circle().fill(RadialGradient(colors: [Color.black.opacity(0.18), Color.black.opacity(0.62)],
+            Circle().fill(RadialGradient(colors: [Color.black.opacity(shade.middle), Color.black.opacity(shade.edge)],
                                          center: UnitPoint(x: 0.5, y: 0.6), startRadius: 0, endRadius: size * 0.6))
             Image(systemName: "sparkles")
                 .font(.system(size: size * 0.46, weight: .semibold))
@@ -39,35 +41,35 @@ extension EnvironmentValues {
     }
 }
 
-/// Toolbox (fork): the Coach button on the tab bar: the orb, with light breathing behind it.
+/// Toolbox (fork): the Coach button on the tab bar: the orb filling the button, with soft light around it that
+/// swells and fades. Nothing clips the light, so it has no edge of its own.
 struct TBCoachGlowButton: View {
     var selected: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var motion = NoopMotionState.shared
     @State private var breathe = false
 
     var body: some View {
         GeometryReader { geo in
             let d = min(geo.size.width, geo.size.height)
-            // Still while Coach is open, and with Reduce Motion on.
-            let steady = selected || reduceMotion
+            // Still while Coach is open, and with Reduce Motion or Low Power Mode on.
+            let steady = selected || motion.poseStill(reduceMotion)
             ZStack {
-                Circle().fill(StrandPalette.surfaceOverlay)
                 Circle()
                     .fill(StrandPalette.accent)
-                    .frame(width: d * 0.8, height: d * 0.8)
-                    .blur(radius: d * 0.12)
-                    .scaleEffect(steady ? 1 : (breathe ? 1.08 : 0.8))
-                    .opacity(steady ? 0.5 : (breathe ? 0.65 : 0.25))
-                TBCoachOrb(size: d * 0.8)
+                    .frame(width: d * 1.1, height: d * 1.1)
+                    .blur(radius: d * 0.2)
+                    .scaleEffect(steady ? 1 : (breathe ? 1.16 : 0.92))
+                    .opacity(steady ? 0.5 : (breathe ? 0.8 : 0.3))
+                TBCoachOrb(size: d, shade: (0, 0.3))
             }
             .frame(width: d, height: d)
-            .clipShape(Circle())
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear {
-            withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { breathe = true }
+            withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { breathe = true }
         }
     }
 }
